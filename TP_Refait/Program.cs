@@ -1,7 +1,32 @@
+using Microsoft.EntityFrameworkCore;
+using MongoDB.Driver;
+using TP_Refait.Data;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container.
 builder.Services.AddControllersWithViews();
+
+// TP2-I.4 : enregistrement du DbContext du catalogue (SQLite au lieu de SQL Server, voir docs/TP2.md)
+builder.Services.AddDbContext<ApplicationDbContext>(options =>
+    options.UseSqlite(
+        builder.Configuration.GetConnectionString("DefaultConnection")));
+
+// TP2 partie avancée 1 : deuxième DbContext (location), sur une autre base
+builder.Services.AddDbContext<RentalDbContext>(options =>
+    options.UseSqlite(
+        builder.Configuration.GetConnectionString("DefaultConnection2")));
+
+// TP2 partie avancée 2 : connexion MongoDB (avis clients).
+// Pas de DbContext ni de migration : un client (thread-safe, Singleton) et une base.
+// La chaîne est lue à la résolution du service (la base est créée au premier écrit).
+builder.Services.AddSingleton<IMongoClient>(sp =>
+    new MongoClient(sp.GetRequiredService<IConfiguration>().GetConnectionString("MongoDb")));
+builder.Services.AddSingleton(sp =>
+{
+    var url = new MongoUrl(sp.GetRequiredService<IConfiguration>().GetConnectionString("MongoDb"));
+    return sp.GetRequiredService<IMongoClient>().GetDatabase(url.DatabaseName);
+});
 
 var app = builder.Build();
 

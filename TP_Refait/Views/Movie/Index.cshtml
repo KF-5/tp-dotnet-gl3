@@ -1,28 +1,38 @@
-@* TP1-IV : vue Index (au départ "Test Vue Index" + un <h3> par film).
-   TP1-Q7 : reproduction de la maquette « Liste des Films » (tableau centré, bien espacé). *@
+@* TP1-Q7 : maquette « Liste des Films » (tableau centré, bien espacé).
+   TP2-2 : nom du genre + liens CRUD ; TP2-3 : liens de tri sur les colonnes + précédent/suivant. *@
 @model IEnumerable<TP_Refait.Models.Movie>
 @{
     ViewData["Title"] = "Liste des Films";
+    var currentSort = ViewData["CurrentSort"] as string;
+    var currentPage = (int)ViewData["Page"]!;
+    var pageSize = (int)ViewData["PageSize"]!;
+    var totalPages = (int)ViewData["TotalPages"]!;
 }
 
 <style>
     .movies-wrapper { display: flex; flex-direction: column; align-items: center; }
-    .movies-table { width: 60%; border-collapse: collapse; }
+    .movies-table { width: 70%; border-collapse: collapse; }
     .movies-table th { font-size: .8rem; text-align: left; padding: 12px 16px; border-bottom: 1px solid #ddd; }
     .movies-table td { padding: 16px; vertical-align: top; border-bottom: 1px solid #eee; }
     .movies-table tbody tr:nth-child(odd) { background-color: #f0f0f0; }
     .movies-table a { text-decoration: none; }
     .poster-thumb { width: 45px; height: 60px; border: 1px solid #ddd; border-radius: 4px; background: #fff; }
+    .movies-toolbar, .movies-pager { width: 70%; display: flex; justify-content: space-between; align-items: center; margin: 8px 0; }
 </style>
 
 <div class="movies-wrapper">
-    <h2 class="align-self-start" style="margin-left:20%">Liste des Films</h2>
+    <div class="movies-toolbar">
+        <h2>Liste des Films</h2>
+        <a asp-action="Create">Create New</a>
+    </div>
     <table class="movies-table">
         <thead>
             <tr>
                 <th>ID</th>
-                <th>Nom</th>
+                <th><a asp-action="Index" asp-route-sortOrder="@ViewData["NameSortParm"]" asp-route-pageSize="@pageSize">Nom</a></th>
+                <th><a asp-action="Index" asp-route-sortOrder="@ViewData["GenreSortParm"]" asp-route-pageSize="@pageSize">Genre</a></th>
                 <th>Image</th>
+                <th></th>
             </tr>
         </thead>
         <tbody>
@@ -31,9 +41,34 @@
                 <tr>
                     <td>@item.Id</td>
                     <td><a asp-action="Details" asp-route-id="@item.Id">@item.Name</a></td>
+                    <td>@item.Genre?.Name</td>
                     <td><div class="poster-thumb" title="@item.Name"></div></td>
+                    <td>
+                        <a asp-action="Edit" asp-route-id="@item.Id">Edit</a> |
+                        <a asp-action="Delete" asp-route-id="@item.Id">Delete</a>
+                    </td>
                 </tr>
             }
         </tbody>
     </table>
+
+    <div class="movies-pager">
+        @if (currentPage > 1)
+        {
+            <a asp-action="Index" asp-route-sortOrder="@currentSort" asp-route-page="@(currentPage - 1)" asp-route-pageSize="@pageSize">&laquo; Précédent</a>
+        }
+        else
+        {
+            <span class="text-muted">&laquo; Précédent</span>
+        }
+        <span>Page @currentPage / @totalPages</span>
+        @if (currentPage < totalPages)
+        {
+            <a asp-action="Index" asp-route-sortOrder="@currentSort" asp-route-page="@(currentPage + 1)" asp-route-pageSize="@pageSize">Suivant &raquo;</a>
+        }
+        else
+        {
+            <span class="text-muted">Suivant &raquo;</span>
+        }
+    </div>
 </div>

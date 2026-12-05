@@ -1,13 +1,30 @@
 using System.Net;
+using TP_Refait.Data;
+using TP_Refait.Models;
 
 namespace TP_Refait.Tests;
 
+// Depuis le TP2, les films viennent de la base : on y met les films de la maquette du TP1-Q7.
+public class TP1AppFactory : TestAppFactory
+{
+    protected override void Seed(ApplicationDbContext catalog)
+    {
+        // Genre "Action" (Id 1) vient de la migration SeedGenres.
+        catalog.Movies.AddRange(
+            new Movie { Id = 1, Name = "Inception", GenreId = 1 },
+            new Movie { Id = 2, Name = "The Matrix", GenreId = 1 },
+            new Movie { Id = 3, Name = "Interstellar", GenreId = 1 },
+            new Movie { Id = 4, Name = "Blade Runner 2049", GenreId = 1 });
+        catalog.SaveChanges();
+    }
+}
+
 // TP1 : routage (conventionnel + attributs), ViewModel, vues
-public class TP1Tests : IClassFixture<TestAppFactory>
+public class TP1Tests : IClassFixture<TP1AppFactory>
 {
     private readonly HttpClient _client;
 
-    public TP1Tests(TestAppFactory factory) => _client = factory.CreateClient();
+    public TP1Tests(TP1AppFactory factory) => _client = factory.CreateClient();
 
     [Theory]
     [InlineData("/Movie")]
@@ -25,18 +42,24 @@ public class TP1Tests : IClassFixture<TestAppFactory>
     {
         var html = await _client.GetStringAsync("/Movie");
         Assert.Contains("<th>ID</th>", html);
-        Assert.Contains("<th>Nom</th>", html);
+        Assert.Contains(">Nom</a></th>", html); // depuis le TP2-3 : en-tête = lien de tri
         Assert.Contains("<th>Image</th>", html);
         foreach (var name in new[] { "Inception", "The Matrix", "Interstellar", "Blade Runner 2049" })
             Assert.Contains(name, html);
         Assert.Contains("href=\"/Movie/Details/1\"", html);
     }
 
+    // Au TP1, Edit retournait Content("Test Id" + id). Le TP2 le remplace par un vrai formulaire
+    // d'édition ; la route par attribut /Movie/Edit/{id:int} (TP1-Q4) est conservée.
     [Fact]
-    public async Task Edit_retourne_le_contenu_avec_id()
+    public async Task Edit_route_par_attribut_avec_id()
     {
-        var text = await _client.GetStringAsync("/Movie/Edit/1");
-        Assert.Equal("Test Id1", text);
+        var response = await _client.GetAsync("/Movie/Edit/1");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var html = await response.Content.ReadAsStringAsync();
+        Assert.Contains("value=\"Inception\"", html);
+        Assert.Contains("action=\"/Movie/Edit/1\"", html);
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync("/Movie/Edit/abc")).StatusCode);
     }
 
     [Fact]

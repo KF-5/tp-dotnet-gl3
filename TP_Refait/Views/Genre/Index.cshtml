@@ -1,0 +1,32 @@
+@* TP2-II : vue Index (modèle List du scaffolding).
+   Les liens Edit/Details/Delete générés par le scaffolding sont retirés : ces actions n'existent pas
+   dans GenreController (l'énoncé ne demande que Index et Create). *@
+@model IEnumerable<TP_Refait.Models.Genre>
+
+@{
+    ViewData["Title"] = "Index";
+}
+
+<h1>Index</h1>
+
+<p>
+    <a asp-action="Create">Create New</a>
+</p>
+<table class="table">
+    <thead>
+        <tr>
+            <th>
+                @Html.DisplayNameFor(model => model.Name)
+            </th>
+        </tr>
+    </thead>
+    <tbody>
+@foreach (var item in Model) {
+        <tr>
+            <td>
+                @Html.DisplayFor(modelItem => item.Name)
+            </td>
+        </tr>
+}
+    </tbody>
+</table>

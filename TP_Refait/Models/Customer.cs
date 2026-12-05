@@ -1,9 +1,8 @@
 namespace TP_Refait.Models;
 
-// TP1-Q5 : client (utilisé par MovieCustomerViewModel et CustomerDetails).
-// L'énoncé du TP1 ne donne pas la classe : on reprend la forme de Movie (Id, Name).
+// TP2 : entité Customer (Id, Name). Aussi utilisée par la liste statique du TP1 (Q5, Q6).
 public class Customer
 {
     public int Id { get; set; }
-    public string? Name { get; set; }
+    public string Name { get; set; } = string.Empty;
 }
