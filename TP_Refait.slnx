@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="TP_Refait.Tests/TP_Refait.Tests.csproj" />
+  <Project Path="TP_Refait/TP_Refait.csproj" />
+</Solution>

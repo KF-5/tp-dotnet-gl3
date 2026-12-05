@@ -1,0 +1,39 @@
+@* TP1-IV : vue Index (au départ "Test Vue Index" + un <h3> par film).
+   TP1-Q7 : reproduction de la maquette « Liste des Films » (tableau centré, bien espacé). *@
+@model IEnumerable<TP_Refait.Models.Movie>
+@{
+    ViewData["Title"] = "Liste des Films";
+}
+
+<style>
+    .movies-wrapper { display: flex; flex-direction: column; align-items: center; }
+    .movies-table { width: 60%; border-collapse: collapse; }
+    .movies-table th { font-size: .8rem; text-align: left; padding: 12px 16px; border-bottom: 1px solid #ddd; }
+    .movies-table td { padding: 16px; vertical-align: top; border-bottom: 1px solid #eee; }
+    .movies-table tbody tr:nth-child(odd) { background-color: #f0f0f0; }
+    .movies-table a { text-decoration: none; }
+    .poster-thumb { width: 45px; height: 60px; border: 1px solid #ddd; border-radius: 4px; background: #fff; }
+</style>
+
+<div class="movies-wrapper">
+    <h2 class="align-self-start" style="margin-left:20%">Liste des Films</h2>
+    <table class="movies-table">
+        <thead>
+            <tr>
+                <th>ID</th>
+                <th>Nom</th>
+                <th>Image</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var item in Model)
+            {
+                <tr>
+                    <td>@item.Id</td>
+                    <td><a asp-action="Details" asp-route-id="@item.Id">@item.Name</a></td>
+                    <td><div class="poster-thumb" title="@item.Name"></div></td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
