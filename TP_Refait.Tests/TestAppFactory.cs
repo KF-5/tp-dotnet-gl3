@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using MongoDB.Driver;
 using TP_Refait.Data;
 
 namespace TP_Refait.Tests;
@@ -27,7 +28,9 @@ public class TestAppFactory : WebApplicationFactory<Program>
             {
                 ["ConnectionStrings:DefaultConnection"] = $"Data Source={Path.Combine(_dir, "CinemaDb.db")}",
                 ["ConnectionStrings:DefaultConnection2"] = $"Data Source={Path.Combine(_dir, "RentalDb.db")}",
-                ["ConnectionStrings:MongoDb"] = $"mongodb://localhost:27017/{MongoDatabaseName}",
+                // Base MongoDB propre à la fabrique ; échec rapide (3 s) si MongoDB ne répond pas.
+                ["ConnectionStrings:MongoDb"] =
+                    $"mongodb://localhost:27017/{MongoDatabaseName}?serverSelectionTimeoutMS=3000",
             }));
     }
 
@@ -63,8 +66,17 @@ public class TestAppFactory : WebApplicationFactory<Program>
     public HttpClient CreateNoRedirectClient()
         => CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
+    // Base MongoDB de test (pour lire les documents bruts)
+    public IMongoDatabase MongoDatabase => Services.GetRequiredService<IMongoDatabase>();
+
     protected override void Dispose(bool disposing)
     {
+        // Suppression de la base MongoDB de test, si elle a été créée
+        if (disposing)
+        {
+            try { Services.GetRequiredService<IMongoClient>().DropDatabase(MongoDatabaseName); }
+            catch (Exception) { /* MongoDB indisponible : rien à nettoyer */ }
+        }
         base.Dispose(disposing);
         SqliteConnection.ClearAllPools();
         try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }

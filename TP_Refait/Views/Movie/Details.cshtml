@@ -1,8 +1,10 @@
 @* TP1-Q7 : maquette « Détails du Film » (image à gauche, détails alignés à droite).
-   TP2-II : film lu depuis la base (avec son genre). *@
-@model TP_Refait.Models.Movie
+   TP3-4.1 : bouton « Louer » si IsAvailable, message d'erreur du RentalService.
+   TP3-5   : avis + note moyenne (MongoDB) et formulaire « Donner un avis ». *@
+@model TP_Refait.ViewModels.MovieDetailsViewModel
 @{
     ViewData["Title"] = "Détails du Film";
+    var movie = Model.Movie;
 }
 
 <style>
@@ -12,23 +14,83 @@
     .details-card dl { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; row-gap: 4px; margin: 0; }
     .details-card dt { font-weight: bold; }
     .details-card dd { margin: 0; }
+    .review { border-bottom: 1px solid #eee; padding: 8px 0; }
 </style>
 
 <h2>Détails du Film</h2>
+
+@if (TempData["Error"] is string error)
+{
+    <div class="alert alert-danger" id="error">@error</div>
+}
+
 <div class="details-layout">
-    <div class="poster">@Model.Name</div>
+    <div class="poster">@movie.Name</div>
     <div class="details-card">
         <dl>
             <dt>ID:</dt>
-            <dd>@Model.Id</dd>
+            <dd>@movie.Id</dd>
             <dt>Nom:</dt>
-            <dd>@Model.Name</dd>
+            <dd>@movie.Name</dd>
             <dt>Genre:</dt>
-            <dd>@Model.Genre?.Name</dd>
+            <dd>@movie.Genre?.Name</dd>
+            <dt>Disponible:</dt>
+            <dd>@(movie.IsAvailable ? "Oui" : "Non")</dd>
+            <dt>Note moyenne:</dt>
+            <dd id="average">@(Model.AverageRating is double avg ? avg.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " / 5" : "Pas encore de note")</dd>
         </dl>
+
+        @if (movie.IsAvailable)
+        {
+            <form asp-action="Rent" asp-route-id="@movie.Id" method="post" class="d-flex gap-2 mt-3">
+                <select name="customerId" asp-items="ViewBag.Customers" class="form-select w-auto"></select>
+                <button type="submit" class="btn btn-primary">Louer</button>
+            </form>
+        }
     </div>
 </div>
+
+<h4 class="mt-4">Avis (@Model.Reviews.Count)</h4>
+@if (Model.Reviews.Count == 0)
+{
+    <p>Aucun avis pour ce film.</p>
+}
+@foreach (var r in Model.Reviews)
+{
+    <div class="review">
+        <strong>@r.Rating / 5</strong>
+        @if (r.Spoiler == true) { <span class="badge bg-warning text-dark">spoiler</span> }
+        @if (r.Language != null) { <span class="badge bg-secondary">@r.Language</span> }
+        @if (r.Comment != null) { <div class="review-comment">@r.Comment</div> }
+        @if (r.Tags != null) { <small class="text-muted">@string.Join(", ", r.Tags)</small> }
+    </div>
+}
+
+<h4 class="mt-4">Donner un avis</h4>
+<form asp-action="AddReview" asp-route-id="@movie.Id" method="post" style="max-width: 400px;">
+    <div class="mb-2">
+        <label for="rating">Note (1 à 5)</label>
+        <input type="number" id="rating" name="rating" min="1" max="5" required class="form-control" />
+    </div>
+    <div class="mb-2">
+        <label for="comment">Commentaire</label>
+        <textarea id="comment" name="comment" class="form-control"></textarea>
+    </div>
+    <div class="mb-2">
+        <label for="tags">Étiquettes (séparées par des virgules)</label>
+        <input type="text" id="tags" name="tags" class="form-control" />
+    </div>
+    <div class="mb-2">
+        <label><input type="checkbox" name="spoiler" value="true" /> Contient un spoiler</label>
+    </div>
+    <div class="mb-2">
+        <label for="language">Langue</label>
+        <input type="text" id="language" name="language" class="form-control" />
+    </div>
+    <button type="submit" class="btn btn-primary">Envoyer</button>
+</form>
+
 <div class="mt-3">
-    <a asp-action="Edit" asp-route-id="@Model.Id">Edit</a> |
+    <a asp-action="Edit" asp-route-id="@movie.Id">Edit</a> |
     <a asp-action="Index">Back to List</a>
 </div>

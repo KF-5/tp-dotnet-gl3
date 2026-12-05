@@ -18,7 +18,7 @@ public class TP2CrudTests : IClassFixture<TestAppFactory>
         _client = factory.CreateNoRedirectClient();
     }
 
-    private int AddMovie(string name, int genreId, bool isAvailable = true)
+    private int AddMovie(string name, Guid genreId, bool isAvailable = true)
         => _factory.WithCatalog(db =>
         {
             var movie = new Movie { Name = name, GenreId = genreId, IsAvailable = isAvailable };
@@ -42,7 +42,7 @@ public class TP2CrudTests : IClassFixture<TestAppFactory>
         var html = Http.Decode(await _client.GetStringAsync("/Genre"));
         Assert.Contains("Action", html);
         Assert.Contains("Drame", html);
-        Assert.Contains("Comédie", html);
+        Assert.Contains("Science-fiction", html);
     }
 
     [Fact]
@@ -83,75 +83,75 @@ public class TP2CrudTests : IClassFixture<TestAppFactory>
     public async Task Movie_Create_GET_propose_la_liste_des_genres()
     {
         var html = Http.Decode(await _client.GetStringAsync("/Movie/Create"));
-        Assert.Contains("<option value=\"1\">Action</option>", html);
-        Assert.Contains("<option value=\"2\">Drame</option>", html);
-        Assert.Contains("<option value=\"3\">Comédie</option>", html);
+        Assert.Contains($"<option value=\"{TestData.Action}\">Action</option>", html);
+        Assert.Contains($"<option value=\"{TestData.Drame}\">Drame</option>", html);
+        Assert.Contains($"<option value=\"{TestData.ScienceFiction}\">Science-fiction</option>", html);
     }
 
     [Fact]
     public async Task Movie_Create_valide_ajoute_et_affiche_le_nom_du_genre()
     {
         var response = await Http.PostFormAsync(_client, "/Movie/Create", "/Movie/Create",
-            new Dictionary<string, string> { ["Name"] = "Le Parrain", ["GenreId"] = "2" });
+            new Dictionary<string, string> { ["Name"] = "Le Parrain", ["GenreId"] = TestData.Drame.ToString() });
 
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
         Assert.Equal("/Movie", response.Headers.Location?.OriginalString);
 
         var movie = _factory.WithCatalog(db => db.Movies.Single(m => m.Name == "Le Parrain"));
-        Assert.Equal(2, movie.GenreId);
+        Assert.Equal(TestData.Drame, movie.GenreId);
         Assert.True(movie.IsAvailable);
 
         // Nom du genre dans la liste (et pas son Id)
         var row = RowOf(await _client.GetStringAsync("/Movie?pageSize=100"), "Le Parrain");
         Assert.Contains("<td>Drame</td>", row);
-        Assert.DoesNotContain("<td>2</td>", row.Replace($"<td>{movie.Id}</td>", ""));
+        Assert.DoesNotContain(TestData.Drame.ToString(), row);
     }
 
     [Fact]
     public async Task Movie_Create_invalide_reaffiche_le_formulaire()
     {
         var response = await Http.PostFormAsync(_client, "/Movie/Create", "/Movie/Create",
-            new Dictionary<string, string> { ["Name"] = "", ["GenreId"] = "1" });
+            new Dictionary<string, string> { ["Name"] = "", ["GenreId"] = TestData.Action.ToString() });
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var html = await response.Content.ReadAsStringAsync();
         Assert.Contains("field-validation-error", html);
-        Assert.Contains("<option selected=\"selected\" value=\"1\">Action</option>", html);
+        Assert.Contains($"<option selected=\"selected\" value=\"{TestData.Action}\">Action</option>", html);
     }
 
     [Fact]
     public async Task Movie_Create_sans_jeton_est_refuse()
     {
         var response = await _client.PostAsync("/Movie/Create", new FormUrlEncodedContent(
-            new Dictionary<string, string> { ["Name"] = "Pirate", ["GenreId"] = "1" }));
+            new Dictionary<string, string> { ["Name"] = "Pirate", ["GenreId"] = TestData.Action.ToString() }));
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]
     public async Task Movie_Details_lit_le_film_en_base()
     {
-        var id = AddMovie("Amélie", 3);
+        var id = AddMovie("Amélie", TestData.ScienceFiction);
         var html = Http.Decode(await _client.GetStringAsync($"/Movie/Details/{id}"));
         Assert.Contains($"<dd>{id}</dd>", html);
         Assert.Contains("<dd>Amélie</dd>", html);
-        Assert.Contains("<dd>Comédie</dd>", html);
+        Assert.Contains("<dd>Science-fiction</dd>", html);
     }
 
     [Fact]
     public async Task Movie_Edit_met_a_jour_nom_et_genre_sans_toucher_IsAvailable()
     {
-        var id = AddMovie("Titre avant", 1, isAvailable: false);
+        var id = AddMovie("Titre avant", TestData.Action, isAvailable: false);
 
         var response = await Http.PostFormAsync(_client, $"/Movie/Edit/{id}", $"/Movie/Edit/{id}",
             new Dictionary<string, string>
             {
-                ["Id"] = id.ToString(), ["Name"] = "Titre après", ["GenreId"] = "3"
+                ["Id"] = id.ToString(), ["Name"] = "Titre après", ["GenreId"] = TestData.ScienceFiction.ToString()
             });
 
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
         var movie = _factory.WithCatalog(db => db.Movies.AsNoTracking().Single(m => m.Id == id));
         Assert.Equal("Titre après", movie.Name);
-        Assert.Equal(3, movie.GenreId);
+        Assert.Equal(TestData.ScienceFiction, movie.GenreId);
         Assert.False(movie.IsAvailable); // pas remis à true (pas de _db.Update(movie))
     }
 
@@ -164,7 +164,7 @@ public class TP2CrudTests : IClassFixture<TestAppFactory>
     [Fact]
     public async Task Movie_Delete_confirmation_puis_suppression()
     {
-        var id = AddMovie("A supprimer", 1);
+        var id = AddMovie("A supprimer", TestData.Action);
 
         var confirm = await _client.GetAsync($"/Movie/Delete/{id}");
         Assert.Equal(HttpStatusCode.OK, confirm.StatusCode);
@@ -184,15 +184,18 @@ public class SortPagingAppFactory : TestAppFactory
 {
     protected override void Seed(ApplicationDbContext catalog)
     {
-        // Genres du seed : 1 Action, 2 Drame, 3 Comédie
+        // Depuis le TP3, SeedCatalog ajoute 3 films : on les retire pour garder un jeu de données fixe.
+        catalog.Movies.RemoveRange(catalog.Movies);
+        catalog.SaveChanges();
+        // Genres du seed (genres.json) : Action, Drame, Science-fiction
         catalog.Movies.AddRange(
-            new Movie { Name = "Alpha", GenreId = 2 },
-            new Movie { Name = "Bravo", GenreId = 1 },
-            new Movie { Name = "Charlie", GenreId = 3 },
-            new Movie { Name = "Delta", GenreId = 1 },
-            new Movie { Name = "Echo", GenreId = 2 },
-            new Movie { Name = "Foxtrot", GenreId = 3 },
-            new Movie { Name = "Golf", GenreId = 1 });
+            new Movie { Name = "Alpha", GenreId = TestData.Drame },
+            new Movie { Name = "Bravo", GenreId = TestData.Action },
+            new Movie { Name = "Charlie", GenreId = TestData.ScienceFiction },
+            new Movie { Name = "Delta", GenreId = TestData.Action },
+            new Movie { Name = "Echo", GenreId = TestData.Drame },
+            new Movie { Name = "Foxtrot", GenreId = TestData.ScienceFiction },
+            new Movie { Name = "Golf", GenreId = TestData.Action });
         catalog.SaveChanges();
     }
 }
@@ -228,10 +231,10 @@ public class TP2SortPagingTests : IClassFixture<SortPagingAppFactory>
     [Fact]
     public async Task Tri_par_genre_croissant_et_decroissant()
     {
-        // Action < Comédie < Drame
-        Assert.Equal(new[] { "Bravo", "Delta", "Golf", "Charlie", "Foxtrot", "Alpha", "Echo" },
+        // Action < Drame < Science-fiction
+        Assert.Equal(new[] { "Bravo", "Delta", "Golf", "Alpha", "Echo", "Charlie", "Foxtrot" },
                      await NamesAsync("/Movie?sortOrder=genre&pageSize=10"));
-        Assert.Equal(new[] { "Alpha", "Echo", "Charlie", "Foxtrot", "Bravo", "Delta", "Golf" },
+        Assert.Equal(new[] { "Charlie", "Foxtrot", "Alpha", "Echo", "Bravo", "Delta", "Golf" },
                      await NamesAsync("/Movie?sortOrder=genre_desc&pageSize=10"));
     }
 

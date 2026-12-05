@@ -25,13 +25,77 @@ namespace TP_Refait.Migrations.Rental
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("Email")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("MembershipTypeId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Name")
                         .IsRequired()
+                        .HasMaxLength(100)
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
 
+                    b.HasIndex("MembershipTypeId");
+
                     b.ToTable("Customers", "rental");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            Email = "amal@example.com",
+                            MembershipTypeId = 2,
+                            Name = "Amal Ben Salah"
+                        },
+                        new
+                        {
+                            Id = 2,
+                            Email = "youssef@example.com",
+                            MembershipTypeId = 1,
+                            Name = "Youssef Trabelsi"
+                        });
+                });
+
+            modelBuilder.Entity("TP_Refait.Models.MembershipType", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("DiscountPercent")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("MembershipTypes", "rental");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            DiscountPercent = 0,
+                            Name = "Standard"
+                        },
+                        new
+                        {
+                            Id = 2,
+                            DiscountPercent = 10,
+                            Name = "Premium"
+                        },
+                        new
+                        {
+                            Id = 3,
+                            DiscountPercent = 20,
+                            Name = "Gold"
+                        });
                 });
 
             modelBuilder.Entity("TP_Refait.Models.Rental", b =>
@@ -51,7 +115,36 @@ namespace TP_Refait.Migrations.Rental
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CustomerId");
+
                     b.ToTable("Rentals", "rental");
+                });
+
+            modelBuilder.Entity("TP_Refait.Models.Customer", b =>
+                {
+                    b.HasOne("TP_Refait.Models.MembershipType", "MembershipType")
+                        .WithMany()
+                        .HasForeignKey("MembershipTypeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("MembershipType");
+                });
+
+            modelBuilder.Entity("TP_Refait.Models.Rental", b =>
+                {
+                    b.HasOne("TP_Refait.Models.Customer", "Customer")
+                        .WithMany("Rentals")
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Customer");
+                });
+
+            modelBuilder.Entity("TP_Refait.Models.Customer", b =>
+                {
+                    b.Navigation("Rentals");
                 });
 #pragma warning restore 612, 618
         }

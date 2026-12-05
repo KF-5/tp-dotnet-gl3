@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using MongoDB.Driver;
 using TP_Refait.Data;
+using TP_Refait.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -27,6 +28,10 @@ builder.Services.AddSingleton(sp =>
     var url = new MongoUrl(sp.GetRequiredService<IConfiguration>().GetConnectionString("MongoDb"));
     return sp.GetRequiredService<IMongoClient>().GetDatabase(url.DatabaseName);
 });
+
+// TP3 : services
+builder.Services.AddScoped<RentalService>();     // Scoped : dépend des deux DbContext (Scoped)
+builder.Services.AddSingleton<ReviewService>();  // Singleton : dépend de IMongoDatabase (Singleton)
 
 var app = builder.Build();
 

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc.Rendering;
 using Microsoft.EntityFrameworkCore;
 using TP_Refait.Data;
 using TP_Refait.Models;
+using TP_Refait.Services;
 using TP_Refait.ViewModels;
 
 namespace TP_Refait.Controllers;
@@ -11,8 +12,18 @@ public class MovieController : Controller
 {
     // TP2-II : le contexte du catalogue est injecté (les films viennent de la base)
     private readonly ApplicationDbContext _db;
+    private readonly RentalDbContext _rentalDb;        // TP3-4.1 : clients pour le bouton « Louer »
+    private readonly RentalService _rentalService;     // TP3-4.1 : location sur deux bases
+    private readonly ReviewService _reviewService;     // TP3-5  : avis (MongoDB)
 
-    public MovieController(ApplicationDbContext db) => _db = db;
+    public MovieController(ApplicationDbContext db, RentalDbContext rentalDb,
+                           RentalService rentalService, ReviewService reviewService)
+    {
+        _db = db;
+        _rentalDb = rentalDb;
+        _rentalService = rentalService;
+        _reviewService = reviewService;
+    }
 
     // TP1-Q5 et Q6 : liste statique de clients
     private static readonly List<Customer> _customers = new()
@@ -23,7 +34,7 @@ public class MovieController : Controller
     };
 
     // Liste déroulante des genres (TP2-2 : Create/Edit proposent la liste des genres)
-    private async Task LoadGenresAsync(int? selectedId = null)
+    private async Task LoadGenresAsync(Guid? selectedId = null)
     {
         var genres = await _db.Genres.AsNoTracking().OrderBy(g => g.Name).ToListAsync();
         ViewBag.GenreId = new SelectList(genres, "Id", "Name", selectedId);
@@ -70,13 +81,68 @@ public class MovieController : Controller
     }
 
     // GET /Movie/Details/1  (TP1-Q7 ; TP2-II : lu depuis la base)
+    // TP3-5 : film (SQL) puis avis et note moyenne (MongoDB), via MovieDetailsViewModel
     public async Task<IActionResult> Details(int id)
     {
         var movie = await _db.Movies.AsNoTracking()
                                     .Include(m => m.Genre)
                                     .FirstOrDefaultAsync(m => m.Id == id);
         if (movie == null) return NotFound();
-        return View(movie);
+
+        // TP3-4.1 : liste des clients (base de location) pour le formulaire « Louer »
+        ViewBag.Customers = new SelectList(
+            await _rentalDb.Customers.AsNoTracking().OrderBy(c => c.Name).ToListAsync(),
+            "Id", "Name");
+
+        var vm = new MovieDetailsViewModel
+        {
+            Movie = movie,
+            Reviews = await _reviewService.GetByMovieAsync(id),
+            AverageRating = await _reviewService.GetAverageRatingAsync(id)
+        };
+        return View(vm);
+    }
+
+    // POST /Movie/Rent/1  (TP3-4.1 : jeton anti-falsification, appel du RentalService)
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Rent(int id, int customerId)
+    {
+        var error = await _rentalService.RentAsync(id, customerId);
+        if (error != null)
+            TempData["Error"] = error;       // affiché dans la vue Details
+        return RedirectToAction(nameof(Details), new { id });
+    }
+
+    // POST /Movie/AddReview/1  (TP3-5 : formulaire « Donner un avis »)
+    // Les champs optionnels laissés vides restent null : ils ne sont pas écrits dans le document.
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> AddReview(int id, int rating, string? comment,
+                                               string? tags, bool spoiler, string? language)
+    {
+        if (!await _db.Movies.AnyAsync(m => m.Id == id)) return NotFound();
+
+        if (rating < 1 || rating > 5)
+        {
+            TempData["Error"] = "La note doit être comprise entre 1 et 5.";
+            return RedirectToAction(nameof(Details), new { id });
+        }
+
+        var tagList = (tags ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+
+        await _reviewService.AddAsync(new Review
+        {
+            MovieId = id,
+            Rating = rating,
+            Comment = string.IsNullOrWhiteSpace(comment) ? null : comment.Trim(),
+            Tags = tagList.Count > 0 ? tagList : null,
+            Spoiler = spoiler ? true : null,
+            Language = string.IsNullOrWhiteSpace(language) ? null : language.Trim()
+        });
+        return RedirectToAction(nameof(Details), new { id });
     }
 
     // GET /Movie/Create  (TP2-2)
@@ -87,6 +153,8 @@ public class MovieController : Controller
     }
 
     // POST /Movie/Create  (TP2-2) : [Bind] limite les champs acceptés (sur-postage)
+    // TP3-4.1 : validation (messages en français sur Movie), [ValidateAntiForgeryToken],
+    //           IsAvailable = true (non saisi), redirection vers Index
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Create([Bind("Name,GenreId")] Movie movie)
@@ -97,6 +165,7 @@ public class MovieController : Controller
             return View(movie);
         }
 
+        movie.IsAvailable = true;
         _db.Movies.Add(movie);
         await _db.SaveChangesAsync();
         return RedirectToAction(nameof(Index));

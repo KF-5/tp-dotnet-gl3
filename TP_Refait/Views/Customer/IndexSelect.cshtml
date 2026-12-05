@@ -1,0 +1,36 @@
+@* TP3-2 : liste des clients, méthode 2 (Select vers CustomerListViewModel). *@
+@model IEnumerable<TP_Refait.ViewModels.CustomerListViewModel>
+@{
+    ViewData["Title"] = "Clients";
+}
+
+<h1>Clients</h1>
+<p>
+    <a asp-action="Create">Create New</a> |
+    Méthode : <strong>Select</strong> (voir aussi <a asp-action="Index">Include</a>)
+</p>
+
+<table class="table">
+    <thead>
+        <tr>
+            <th>Nom</th>
+            <th>Email</th>
+            <th>Type d'abonnement</th>
+            <th>Remise</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var c in Model)
+        {
+            <tr>
+                <td>@c.Name</td>
+                <td>@c.Email</td>
+                <td>@c.MembershipName</td>
+                <td>@c.DiscountPercent %</td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+<h5>SQL généré (ToQueryString)</h5>
+<pre id="sql">@ViewBag.Sql</pre>

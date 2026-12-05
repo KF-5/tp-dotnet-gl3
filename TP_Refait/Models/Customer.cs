@@ -1,8 +1,17 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace TP_Refait.Models;
 
-// TP2 : entité Customer (Id, Name). Aussi utilisée par la liste statique du TP1 (Q5, Q6).
+// TP3-1 : Customer appartient au contexte de location (RentalDbContext).
+// (Aussi utilisé par la liste statique du TP1, Q5 et Q6.)
 public class Customer
 {
     public int Id { get; set; }
-    public string Name { get; set; } = string.Empty;
+    [Required, StringLength(100)]
+    public string Name { get; set; } = "";
+    [EmailAddress]
+    public string? Email { get; set; }
+    public int MembershipTypeId { get; set; }
+    public MembershipType? MembershipType { get; set; }
+    public ICollection<Rental> Rentals { get; set; } = new List<Rental>();
 }

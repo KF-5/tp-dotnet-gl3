@@ -20,4 +20,11 @@
     <PackageReference Include="MongoDB.Driver" Version="3.14.1" />
   </ItemGroup>
 
+  <!-- TP3-3.1 : sans cela, genres.json n'est pas copié dans bin/ et la lecture échoue -->
+  <ItemGroup>
+    <None Update="Data\Seed\genres.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
 </Project>

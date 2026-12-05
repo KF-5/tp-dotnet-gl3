@@ -5,16 +5,15 @@ using TP_Refait.Models;
 namespace TP_Refait.Tests;
 
 // Depuis le TP2, les films viennent de la base : on y met les films de la maquette du TP1-Q7.
+// Depuis le TP3, la migration SeedCatalog fournit déjà Inception (Id 1), Gladiator et Interstellar ;
+// on ajoute les deux films manquants de la maquette.
 public class TP1AppFactory : TestAppFactory
 {
     protected override void Seed(ApplicationDbContext catalog)
     {
-        // Genre "Action" (Id 1) vient de la migration SeedGenres.
         catalog.Movies.AddRange(
-            new Movie { Id = 1, Name = "Inception", GenreId = 1 },
-            new Movie { Id = 2, Name = "The Matrix", GenreId = 1 },
-            new Movie { Id = 3, Name = "Interstellar", GenreId = 1 },
-            new Movie { Id = 4, Name = "Blade Runner 2049", GenreId = 1 });
+            new Movie { Name = "The Matrix", GenreId = TestData.ScienceFiction },
+            new Movie { Name = "Blade Runner 2049", GenreId = TestData.ScienceFiction });
         catalog.SaveChanges();
     }
 }
