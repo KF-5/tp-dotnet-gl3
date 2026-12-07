@@ -1,11 +1,9 @@
 # TP3 : relations, seed data, deux DbContext et MongoDB
 
-> **État : code terminé, tests incomplets.** MongoDB n'était pas disponible sur la machine
-> (`localhost:27017` ne répond pas, et l'installation automatique a été refusée). Les 9 tests qui passent
-> par MongoDB (la page Details lit les avis) échouent avec
-> `System.TimeoutException: A timeout occurred after 3008ms selecting a server`. Tous les autres tests passent.
-> Le TP3 est donc commité sur une branche locale `tp3-wip`, **sans tag et sans push**. Voir
-> [« Pour terminer le TP3 »](#pour-terminer-le-tp3).
+> **État : terminé, 55/55 tests réussis.** Lors d'une première passe, MongoDB n'était pas installé et les
+> 9 tests qui passent par MongoDB échouaient (délai de sélection du serveur). MongoDB a ensuite été installé
+> (`winget install MongoDB.Server`, service sur `localhost:27017`), et tous les tests passent, sans aucune
+> modification du code ni des tests. Voir [« Résultats avec MongoDB »](#résultats-avec-mongodb).
 
 ## Ce qui a été fait
 
@@ -179,13 +177,13 @@ n'apparaît que si `IsAvailable` est vrai, et le message d'erreur du service est
   `RentalService` est Scoped (il dépend de deux `DbContext`, eux-mêmes Scoped).
 
 ### Bug de la version 1 (avis invisibles sur `/Movie/Details/{id}`)
-La version 1 a été lue sans être modifiée. Je n'y ai pas trouvé de cause certaine, et sans MongoDB je n'ai pas pu
-la reproduire. Dans cette version :
+La version 1 a été lue sans être modifiée ; je n'y ai pas trouvé de cause certaine. Dans cette version, le
+problème **n'existe pas** (vérifié avec MongoDB, par les tests et avec curl) :
 - le formulaire poste sur `/Movie/AddReview/{id}` (`asp-route-id`), donc l'avis est enregistré pour le bon film,
   puis on est redirigé vers `/Movie/Details/{id}` du même film ;
 - `Details` relit les avis et la moyenne à chaque affichage (aucun cache) ;
 - le test `Avis_insere_affiche_sur_Details_avec_moyenne` vérifie précisément ce parcours (POST du formulaire avec
-  jeton → redirection → avis et moyenne visibles sur Details). **Il reste à l'exécuter avec MongoDB.**
+  jeton → redirection → avis et moyenne visibles sur Details). **Il passe.**
 
 ## Écarts avec l'énoncé et choix faits
 
@@ -241,6 +239,25 @@ migration a été régénérée.
 
 ## Résultats des tests
 
+### Résultats avec MongoDB
+
+MongoDB installé par `winget install MongoDB.Server` (service Windows, `localhost:27017`).
+
+- `dotnet test` : **55 réussis, 0 échec** (TP1 15, TP2 18, TP3 22), sans aucune modification du code ni des tests.
+  Les tests MongoDB utilisent chacun une base `CinemaReviews_Tests_<guid>`, supprimée à la fin.
+- `dotnet run` + curl (bases vides migrées) :
+
+  ```
+  /Movie/Details/1           200
+  POST /Movie/AddReview/1    302 -> /Movie/Details/1   (note 4, commentaire, étiquette)
+  POST /Movie/AddReview/1    302                        (note 5, sans champ optionnel)
+  /Movie/Details/1           Avis (2), « 5 / 5 », « 4 / 5 », commentaire et étiquette affichés,
+                             note moyenne : 4.5 / 5
+  POST /Movie/Rent/1         302 ; ensuite le bouton « Louer » n'est plus affiché
+  ```
+
+### Première passe, sans MongoDB (historique)
+
 - `dotnet build` : **0 avertissement, 0 erreur**.
 - Migrations sur bases vides : 7 appliquées pour le catalogue, 3 pour la location, 0 en attente, aucune
   différence entre le modèle et le snapshot.
@@ -287,21 +304,6 @@ POST /Movie/Create (Name=A)       200 : Le nom du film doit contenir entre 2 et 
 POST /Movie/Rent/2 (client 1)     302 -> /Movie/Details/2
 ```
 
-## Pour terminer le TP3
+## Publication
 
-1. Installer et démarrer MongoDB (par exemple `winget install MongoDB.Server`, qui l'installe comme service sur
-   le port 27017).
-2. Lancer les tests :
-   ```bash
-   cd TP_Refait
-   dotnet test        # attendu : 55/55
-   ```
-3. Si tout est vert, publier le TP3 :
-   ```bash
-   git checkout main
-   git merge --ff-only tp3-wip
-   git tag tp3
-   git push origin main
-   git push origin tp3
-   ```
-4. Si un test MongoDB échoue, corriger le code (pas le test) avant de pousser.
+Après le passage à 55/55 : `main` avancé sur `tp3-wip` (fast-forward), tag `tp3`, push de `main` et `tp3`.
