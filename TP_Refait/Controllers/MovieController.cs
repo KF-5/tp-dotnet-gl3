@@ -1,28 +1,27 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
-using Microsoft.EntityFrameworkCore;
-using TP_Refait.Data;
 using TP_Refait.Models;
 using TP_Refait.Services;
 using TP_Refait.ViewModels;
 
 namespace TP_Refait.Controllers;
 
+// TP4-I.1 : Controller -> Service -> Repository -> DbContext.
+// Le contrôleur ne référence plus aucun DbContext ni IMongoDatabase : il ne connaît que des services.
 public class MovieController : Controller
 {
-    // TP2-II : le contexte du catalogue est injecté (les films viennent de la base)
-    private readonly ApplicationDbContext _db;
-    private readonly RentalDbContext _rentalDb;        // TP3-4.1 : clients pour le bouton « Louer »
-    private readonly RentalService _rentalService;     // TP3-4.1 : location sur deux bases
-    private readonly ReviewService _reviewService;     // TP3-5  : avis (MongoDB)
+    private readonly IMovieService _movieService;
+    private readonly IRentalService _rentalService;     // TP3-4.1 : location sur deux bases
+    private readonly IReviewService _reviewService;     // TP3-5  : avis (MongoDB)
+    private readonly ICustomerService _customerService; // TP3-4.1 : clients pour le bouton « Louer »
 
-    public MovieController(ApplicationDbContext db, RentalDbContext rentalDb,
-                           RentalService rentalService, ReviewService reviewService)
+    public MovieController(IMovieService movieService, IRentalService rentalService,
+                           IReviewService reviewService, ICustomerService customerService)
     {
-        _db = db;
-        _rentalDb = rentalDb;
+        _movieService = movieService;
         _rentalService = rentalService;
         _reviewService = reviewService;
+        _customerService = customerService;
     }
 
     // TP1-Q5 et Q6 : liste statique de clients
@@ -36,14 +35,12 @@ public class MovieController : Controller
     // Liste déroulante des genres (TP2-2 : Create/Edit proposent la liste des genres)
     private async Task LoadGenresAsync(Guid? selectedId = null)
     {
-        var genres = await _db.Genres.AsNoTracking().OrderBy(g => g.Name).ToListAsync();
-        ViewBag.GenreId = new SelectList(genres, "Id", "Name", selectedId);
+        ViewBag.GenreId = new SelectList(await _movieService.GetGenresAsync(), "Id", "Name", selectedId);
     }
 
     // GET /Movie  ou  /Movie/Index?sortOrder=name_desc&page=2&pageSize=5
     // TP1-Q4 : routage par attributs (deux URL pour la même action)
-    // TP2-II : lecture depuis la base ; TP2-2 : nom du genre (Include)
-    // TP2-3  : tri dynamique (sortOrder) + pagination (page, pageSize)
+    // TP2-3  : tri dynamique + pagination ; TP4 : la requête est dans MovieService.GetPagedAsync
     // Order : /Movie est l'URL utilisée pour générer les liens (Order le plus petit)
     [Route("Movie", Order = 0)]
     [Route("Movie/Index", Order = 1)]
@@ -54,45 +51,22 @@ public class MovieController : Controller
         ViewData["NameSortParm"] = string.IsNullOrEmpty(sortOrder) ? "name_desc" : "";
         ViewData["GenreSortParm"] = sortOrder == "genre" ? "genre_desc" : "genre";
 
-        IQueryable<Movie> query = _db.Movies
-            .AsNoTracking()
-            .Include(m => m.Genre);   // JOIN Genres : pour afficher le nom du genre
+        var result = await _movieService.GetPagedAsync(sortOrder, page, pageSize);
 
-        query = sortOrder switch
-        {
-            "name_desc" => query.OrderByDescending(m => m.Name).ThenBy(m => m.Id),
-            "genre" => query.OrderBy(m => m.Genre!.Name).ThenBy(m => m.Name),
-            "genre_desc" => query.OrderByDescending(m => m.Genre!.Name).ThenBy(m => m.Name),
-            _ => query.OrderBy(m => m.Name).ThenBy(m => m.Id),
-        };
-
-        // Pagination : Skip/Take traduits en LIMIT/OFFSET
-        if (pageSize < 1) pageSize = 5;
-        int totalItems = await query.CountAsync();
-        int totalPages = Math.Max(1, (int)Math.Ceiling(totalItems / (double)pageSize));
-        page = Math.Clamp(page, 1, totalPages);
-
-        var movies = await query.Skip((page - 1) * pageSize).Take(pageSize).ToListAsync();
-
-        ViewData["Page"] = page;
-        ViewData["PageSize"] = pageSize;
-        ViewData["TotalPages"] = totalPages;
-        return View(movies);
+        ViewData["Page"] = result.Page;
+        ViewData["PageSize"] = result.PageSize;
+        ViewData["TotalPages"] = result.TotalPages;
+        return View(result.Items);
     }
 
-    // GET /Movie/Details/1  (TP1-Q7 ; TP2-II : lu depuis la base)
-    // TP3-5 : film (SQL) puis avis et note moyenne (MongoDB), via MovieDetailsViewModel
+    // GET /Movie/Details/1  (TP1-Q7 ; TP3-5 : film (SQL) + avis et note moyenne (MongoDB))
     public async Task<IActionResult> Details(int id)
     {
-        var movie = await _db.Movies.AsNoTracking()
-                                    .Include(m => m.Genre)
-                                    .FirstOrDefaultAsync(m => m.Id == id);
+        var movie = await _movieService.GetDetailsAsync(id);
         if (movie == null) return NotFound();
 
         // TP3-4.1 : liste des clients (base de location) pour le formulaire « Louer »
-        ViewBag.Customers = new SelectList(
-            await _rentalDb.Customers.AsNoTracking().OrderBy(c => c.Name).ToListAsync(),
-            "Id", "Name");
+        ViewBag.Customers = new SelectList(await _customerService.GetAllAsync(), "Id", "Name");
 
         var vm = new MovieDetailsViewModel
         {
@@ -103,7 +77,7 @@ public class MovieController : Controller
         return View(vm);
     }
 
-    // POST /Movie/Rent/1  (TP3-4.1 : jeton anti-falsification, appel du RentalService)
+    // POST /Movie/Rent/1  (TP3-4.1 : jeton anti-falsification, appel du service de location)
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Rent(int id, int customerId)
@@ -114,34 +88,17 @@ public class MovieController : Controller
         return RedirectToAction(nameof(Details), new { id });
     }
 
-    // POST /Movie/AddReview/1  (TP3-5 : formulaire « Donner un avis »)
-    // Les champs optionnels laissés vides restent null : ils ne sont pas écrits dans le document.
+    // POST /Movie/AddReview/1  (TP3-5 : formulaire « Donner un avis » ; règles dans IReviewService)
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> AddReview(int id, int rating, string? comment,
                                                string? tags, bool spoiler, string? language)
     {
-        if (!await _db.Movies.AnyAsync(m => m.Id == id)) return NotFound();
+        if (!await _movieService.ExistsAsync(id)) return NotFound();
 
-        if (rating < 1 || rating > 5)
-        {
-            TempData["Error"] = "La note doit être comprise entre 1 et 5.";
-            return RedirectToAction(nameof(Details), new { id });
-        }
-
-        var tagList = (tags ?? "")
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToList();
-
-        await _reviewService.AddAsync(new Review
-        {
-            MovieId = id,
-            Rating = rating,
-            Comment = string.IsNullOrWhiteSpace(comment) ? null : comment.Trim(),
-            Tags = tagList.Count > 0 ? tagList : null,
-            Spoiler = spoiler ? true : null,
-            Language = string.IsNullOrWhiteSpace(language) ? null : language.Trim()
-        });
+        var error = await _reviewService.AddAsync(id, rating, comment, tags, spoiler, language);
+        if (error != null)
+            TempData["Error"] = error;
         return RedirectToAction(nameof(Details), new { id });
     }
 
@@ -152,9 +109,7 @@ public class MovieController : Controller
         return View();
     }
 
-    // POST /Movie/Create  (TP2-2) : [Bind] limite les champs acceptés (sur-postage)
-    // TP3-4.1 : validation (messages en français sur Movie), [ValidateAntiForgeryToken],
-    //           IsAvailable = true (non saisi), redirection vers Index
+    // POST /Movie/Create  (TP2-2 : [Bind] contre le sur-postage ; TP3-4.1 : validation, CSRF)
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Create([Bind("Name,GenreId")] Movie movie)
@@ -165,9 +120,7 @@ public class MovieController : Controller
             return View(movie);
         }
 
-        movie.IsAvailable = true;
-        _db.Movies.Add(movie);
-        await _db.SaveChangesAsync();
+        await _movieService.CreateAsync(movie);   // IsAvailable = true dans le service
         return RedirectToAction(nameof(Index));
     }
 
@@ -175,7 +128,7 @@ public class MovieController : Controller
     [HttpGet("Movie/Edit/{id:int}")]
     public async Task<IActionResult> Edit(int id)
     {
-        var movie = await _db.Movies.FindAsync(id);
+        var movie = await _movieService.GetByIdAsync(id);
         if (movie == null) return NotFound();
 
         await LoadGenresAsync(movie.GenreId);
@@ -195,23 +148,14 @@ public class MovieController : Controller
             return View(movie);
         }
 
-        // On recharge l'entité et on ne modifie que les champs du formulaire.
-        // _db.Update(movie) écraserait IsAvailable (absent du formulaire) avec true.
-        var existing = await _db.Movies.FindAsync(id);
-        if (existing == null) return NotFound();
-
-        existing.Name = movie.Name;
-        existing.GenreId = movie.GenreId;
-        await _db.SaveChangesAsync();
+        if (!await _movieService.UpdateAsync(id, movie.Name, movie.GenreId)) return NotFound();
         return RedirectToAction(nameof(Index));
     }
 
     // GET /Movie/Delete/1 : page de confirmation (TP2-2)
     public async Task<IActionResult> Delete(int id)
     {
-        var movie = await _db.Movies.AsNoTracking()
-                                    .Include(m => m.Genre)
-                                    .FirstOrDefaultAsync(m => m.Id == id);
+        var movie = await _movieService.GetDetailsAsync(id);
         if (movie == null) return NotFound();
         return View(movie);
     }
@@ -221,19 +165,11 @@ public class MovieController : Controller
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> DeleteConfirmed(int id)
     {
-        var movie = await _db.Movies.FindAsync(id);
-        if (movie != null)
-        {
-            _db.Movies.Remove(movie);
-            await _db.SaveChangesAsync();
-        }
+        await _movieService.DeleteAsync(id);
         return RedirectToAction(nameof(Index));
     }
 
     // TP1-Q1 à Q4 : /Movie/released/2020/03  ou  /Movie/released/2020
-    //   Q2 : "?" sur month + int? month -> mois optionnel
-    //   Q3 : {year:int:length(4)} et {month:int:range(1,12)}
-    //   Q4 : routage par attribut (version conventionnelle en commentaire dans Program.cs)
     [Route("Movie/released/{year:int:length(4)}/{month:int:range(1,12)?}")]
     public IActionResult ByRelease(int year, int? month)
     {
@@ -244,10 +180,9 @@ public class MovieController : Controller
 
     // GET /Movie/MovieCustomers/1
     // TP1-Q5 : un film + la liste des clients dans une seule vue (MovieCustomerViewModel).
-    // Depuis le TP2, le film est lu dans la base.
     public async Task<IActionResult> MovieCustomers(int id)
     {
-        var movie = await _db.Movies.AsNoTracking().FirstOrDefaultAsync(m => m.Id == id);
+        var movie = await _movieService.GetDetailsAsync(id);
         if (movie == null) return NotFound();
 
         var vm = new MovieCustomerViewModel

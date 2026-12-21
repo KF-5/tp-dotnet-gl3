@@ -40,13 +40,16 @@ public class TestAppFactory : WebApplicationFactory<Program>
         using var scope = host.Services.CreateScope();
         var catalog = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         catalog.Database.Migrate();
-        scope.ServiceProvider.GetRequiredService<RentalDbContext>().Database.Migrate();
+        var rental = scope.ServiceProvider.GetRequiredService<RentalDbContext>();
+        rental.Database.Migrate();
         Seed(catalog);
+        SeedRental(rental);
         return host;
     }
 
     // Données propres à une classe de tests (aucune par défaut).
     protected virtual void Seed(ApplicationDbContext catalog) { }
+    protected virtual void SeedRental(RentalDbContext rental) { }
 
     // Accès direct à la base du catalogue pour préparer ou vérifier un test.
     public T WithCatalog<T>(Func<ApplicationDbContext, T> action)

@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using MongoDB.Driver;
 using TP_Refait.Data;
+using TP_Refait.Repositories;
 using TP_Refait.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -29,9 +30,28 @@ builder.Services.AddSingleton(sp =>
     return sp.GetRequiredService<IMongoClient>().GetDatabase(url.DatabaseName);
 });
 
-// TP3 : services
-builder.Services.AddScoped<RentalService>();     // Scoped : dépend des deux DbContext (Scoped)
-builder.Services.AddSingleton<ReviewService>();  // Singleton : dépend de IMongoDatabase (Singleton)
+// TP4-Q1 : chaque contexte est AUSSI exposé sous la classe de base DbContext (même instance scoped).
+// GenericRepository<T> reçoit IEnumerable<DbContext> et garde celui dont le modèle contient T.
+builder.Services.AddScoped<DbContext>(sp => sp.GetRequiredService<ApplicationDbContext>());
+builder.Services.AddScoped<DbContext>(sp => sp.GetRequiredService<RentalDbContext>());
+
+// TP4-I.2 : repository générique (enregistrement de l'énoncé)
+builder.Services.AddScoped(typeof(IGenericRepository<>), typeof(GenericRepository<>));
+
+// TP4-Q2 : une unité de travail par base (SaveChangesAsync appelé par les services, jamais par les repositories)
+builder.Services.AddScoped<ICatalogUnitOfWork, CatalogUnitOfWork>();
+builder.Services.AddScoped<IRentalUnitOfWork, RentalUnitOfWork>();
+
+// TP4-I.3 : repositories spécifiques
+builder.Services.AddScoped<IMovieRepository, MovieRepository>();
+builder.Services.AddSingleton<IReviewRepository, ReviewRepository>(); // Singleton : IMongoDatabase est thread-safe
+
+// TP4-I.4 à I.7 : services (Scoped : ils dépendent de repositories Scoped, voir Q5)
+builder.Services.AddScoped<IMovieService, MovieService>();
+builder.Services.AddScoped<IGenreService, GenreService>();
+builder.Services.AddScoped<ICustomerService, CustomerService>();
+builder.Services.AddScoped<IRentalService, RentalService>();
+builder.Services.AddScoped<IReviewService, ReviewService>();
 
 var app = builder.Build();
 
