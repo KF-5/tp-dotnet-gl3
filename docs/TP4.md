@@ -2,6 +2,22 @@
 
 Dépôt : https://github.com/KF-5/tp-dotnet-gl3 (tag `tp4`).
 
+**Réponses aux questions :**
+
+- Q1 : [InvalidOperationException et deux DbContext](#q1--invalidoperationexception-à-la-résolution-du-repository)
+- Q2 : [SaveChangesAsync](#q2--où-appeler-savechangesasync-)
+- Q3 : [IReviewRepository](#q3--pourquoi-ireviewrepository-nhérite-pas-de-igenericrepositoryt)
+- Q4 : [join entre contextes, N+1](#q4)
+- Q5 : [singleton, captive dependency](#q5--movieservice-en-singleton)
+- Q6 : [où placer Identity](#q6--où-placer-identity-)
+- Q7 : [ordre des middlewares](#q7--inverser-useauthentication-et-useauthorization)
+- Q8 : [deux écritures, deux bases](#q8--deux-écritures-dans-deux-bases)
+- Q9 : [anonyme ou sans rôle](#q9--anonyme-ou-connecté-sans-le-rôle-sur-authorizeroles--admin)
+- Q10 : [concurrence](#q10--concurrence)
+- Q11 : [IDOR](#q11--details-dune-location-et-idor)
+
+Autres sections : [SQL n°4 et ToList trop tôt](#sql-de-la-requête-n4-toquerystring), [scénario III](#partie-iii--scénario), [ce qui n'a pas marché](#ce-qui-na-pas-marché-et-comment-je-lai-résolu).
+
 Rappel des écarts de nommage avec l'énoncé (hérités des TP2 et TP3, voir `docs/TP2.md` et `docs/TP3.md`) :
 
 | Énoncé | Ce projet | Raison |
@@ -245,3 +261,500 @@ ImplementationType: TP_Refait.Services.MovieService': Cannot consume scoped serv
 - Autres effets du même contexte partagé, non reproduits par un test : un DbContext n'est **pas thread-safe**, donc deux requêtes simultanées provoquent `A second operation was started on this context instance before a previous operation completed`. Le change tracker grossit sans fin (fuite mémoire), et un `SaveChanges` d'un utilisateur peut valider des modifications laissées en suspens par un autre.
 
 **Captive dependency** (dépendance captive) : un service à durée de vie **longue** (singleton) garde une référence vers un service à durée de vie **courte** (scoped ou transient). Le service court est « capturé » : il vit aussi longtemps que le singleton au lieu d'être libéré à la fin de sa portée. Règle : un service ne doit dépendre que de services de durée de vie **égale ou plus longue**. Les services sont donc tous `AddScoped`. `IReviewRepository` peut être singleton parce qu'il ne dépend que de `IMongoDatabase`, singleton et thread-safe. `ReviewService` est scoped par simplicité : un scoped peut dépendre d'un singleton.
+
+---
+
+# Partie II : Identity, utilisateurs, rôles et autorisation
+
+## II.1 Mise en place
+
+### Q6 : où placer Identity ?
+
+**Choix : un troisième contexte dédié, `AppIdentityDbContext`, sur sa propre base `IdentityDb.db`** ([Data/AppIdentityDbContext.cs](../TP_Refait/Data/AppIdentityDbContext.cs), migrations dans `Migrations/Identity`).
+
+Chaque contexte a une responsabilité unique :
+
+- `ApplicationDbContext` (catalogue) décrit **ce qui est loué** : films, genres. Ses données sont publiques.
+- `RentalDbContext` (location) décrit **l'activité commerciale** : clients, abonnements, locations.
+- Les comptes, eux, relèvent de la **sécurité** : hachés de mots de passe, rôles, jetons, verrouillage. C'est un sous-domaine transverse, avec ses propres contraintes de confidentialité, de sauvegarde et de cycle de vie.
+
+Mettre Identity dans le catalogue mélangerait des données publiques et des secrets. Le mettre dans la location couplerait le métier à un schéma imposé par le framework : sept tables AspNet*, et des migrations qui changent avec les versions d'Identity. Avec un contexte dédié :
+
+- chaque migration ne touche qu'un domaine ;
+- la base des comptes peut être protégée ou externalisée (fournisseur d'identité externe) sans toucher au métier ;
+- les deux contextes existants ne changent pas. Leurs migrations sont commitées et ne doivent pas être modifiées.
+
+Le coût : `ApplicationUser` ne peut pas avoir de clé étrangère vers `Customer` (voir ci-dessous). C'est le même compromis que `Rental.MovieId` depuis le TP3.
+
+### ApplicationUser : City et CustomerId sans clé étrangère
+
+[Models/ApplicationUser.cs](../TP_Refait/Models/ApplicationUser.cs) :
+
+```csharp
+public class ApplicationUser : IdentityUser
+{
+    public string? City { get; set; }
+    public int? CustomerId { get; set; }   // référence LOGIQUE vers RentalDb.Customers
+}
+```
+
+**Pourquoi pas de clé étrangère.**
+
+- `AspNetUsers` est dans `IdentityDb.db` et `Customers` dans `RentalDb.db`. Une contrainte `FOREIGN KEY` ne peut référencer qu'une table de la **même base**, en SQLite comme en SQL Server.
+- EF Core ne peut pas déclarer une navigation vers une entité d'un **autre** DbContext. `Customer` n'est pas dans le modèle d'`AppIdentityDbContext` : l'ajouter recréerait une table `Customers` dans IdentityDb.
+- L'intégrité est donc garantie par le code (`IUserCustomerService`, voir Q8).
+- `CustomerId` est **nullable** : entre la création du compte et celle du client, le lien n'existe pas encore.
+
+Toutes les références à `IdentityUser` utilisent `ApplicationUser` : `IdentityDbContext<ApplicationUser>`, `AddDefaultIdentity<ApplicationUser>`, `UserManager<ApplicationUser>` et `SignInManager<ApplicationUser>` dans les pages scaffoldées et `_LoginPartial`.
+
+### Enregistrement et pipeline (Program.cs)
+
+```csharp
+builder.Services.AddDbContext<AppIdentityDbContext>(o => o.UseSqlite(builder.Configuration.GetConnectionString("IdentityConnection")));
+builder.Services.AddDefaultIdentity<ApplicationUser>(o => o.SignIn.RequireConfirmedAccount = false)
+    .AddRoles<IdentityRole>()
+    .AddEntityFrameworkStores<AppIdentityDbContext>();
+builder.Services.AddRazorPages();
+builder.Services.Configure<IdentityOptions>(o =>            // II.1.6
+{
+    o.Password.RequiredLength = 8;
+    o.Password.RequireDigit = true;
+    o.Password.RequireUppercase = true;
+    o.Password.RequireLowercase = true;
+    o.Password.RequireNonAlphanumeric = false;
+});
+…
+app.UseAuthentication();
+app.UseAuthorization();
+…
+app.MapRazorPages();
+```
+
+Test de la politique de mot de passe, `II1_6_politique_de_mot_de_passe` :
+
+| Mot de passe | Message |
+|---|---|
+| `abcdefgh` | « Passwords must have at least one digit ('0'-'9'). » |
+| `abcdefg1` | « Passwords must have at least one uppercase ('A'-'Z'). » |
+| `Abcde12` | « Passwords must be at least 8 characters. » |
+
+### Q7 : inverser UseAuthentication et UseAuthorization
+
+**Test réalisé.** Inversion temporaire dans `Program.cs` (`app.UseAuthorization(); app.UseAuthentication();`), puis exécution des tests d'autorisation et du scénario. Le code a été restauré ensuite.
+
+**Comportement observé :**
+
+| Requête | Ordre correct | Ordre inversé |
+|---|---|---|
+| Anonyme → `/Movie` (`[AllowAnonymous]`) | 200 | 200 (inchangé) |
+| Anonyme → `/Rental/MesLocations` | 302 Login | 302 Login (inchangé) |
+| **Client connecté** → `/Genre/Create` (Admin) | 302 **AccessDenied** | 302 **Login** |
+| **Admin connecté** → `/Genre/Create` | 200 | 302 **Login** |
+| Client connecté → `POST /Rental/Louer/2` | 302 /Rental/MesLocations | 302 **Login**, aucune location |
+| Client connecté → `/Movie` (menu) | lien « Mes locations » affiché | lien « Mes locations » **affiché** |
+
+Trace (test S4 avec l'ordre inversé) :
+
+```
+POST /Rental/Louer/2 -> 302 Found Location: http://localhost/Identity/Account/Login?ReturnUrl=%2FRental%2FLouer%2F2
+```
+
+**Explication.** `UseAuthorization` évalue la politique de l'endpoint (`[Authorize]`, `[Authorize(Roles = "Admin")]`) avec `HttpContext.User`. C'est `UseAuthentication` qui remplit `User` à partir du cookie `.AspNetCore.Identity.Application`. Inversés, l'autorisation s'exécute **avant** la lecture du cookie : l'utilisateur est vu comme **anonyme**. Toute ressource protégée déclenche donc un *challenge*, c'est-à-dire une redirection vers la page de connexion, même pour l'admin. Après connexion, il est renvoyé vers la page demandée puis de nouveau vers la connexion : une boucle. Le middleware d'authentification s'exécute ensuite, donc les pages anonymes affichent l'utilisateur comme connecté (menu, `_LoginPartial`). L'application est incohérente : connecté dans les vues, anonyme pour les règles d'accès.
+
+### II.1.7 Migration et base
+
+```
+$ dotnet ef migrations add InitialIdentity --context AppIdentityDbContext --output-dir Migrations/Identity
+$ dotnet ef database update --context AppIdentityDbContext
+```
+
+Extrait de la migration générée ([Migrations/Identity/20261221181100_InitialIdentity.cs](../TP_Refait/Migrations/Identity/20261221181100_InitialIdentity.cs)) :
+
+```csharp
+migrationBuilder.CreateTable(
+    name: "AspNetUsers",
+    columns: table => new
+    {
+        Id = table.Column<string>(type: "TEXT", nullable: false),
+        City = table.Column<string>(type: "TEXT", nullable: true),
+        CustomerId = table.Column<int>(type: "INTEGER", nullable: true),
+        UserName = …
+```
+
+Tables et colonnes lues dans `IdentityDb.db` (`sqlite_master` et `pragma_table_info`, test `II1_7_tables_AspNet_et_colonnes_City_CustomerId`) :
+
+```
+Tables : AspNetRoleClaims, AspNetRoles, AspNetUserClaims, AspNetUserLogins, AspNetUserRoles, AspNetUserTokens, AspNetUsers
+AspNetUsers : Id TEXT NOT NULL, City TEXT NULL, CustomerId INTEGER NULL, UserName TEXT NULL, NormalizedUserName TEXT NULL,
+              Email TEXT NULL, NormalizedEmail TEXT NULL, EmailConfirmed INTEGER NOT NULL, PasswordHash TEXT NULL,
+              SecurityStamp TEXT NULL, ConcurrencyStamp TEXT NULL, PhoneNumber TEXT NULL, PhoneNumberConfirmed INTEGER NOT NULL,
+              TwoFactorEnabled INTEGER NOT NULL, LockoutEnd TEXT NULL, LockoutEnabled INTEGER NOT NULL, AccessFailedCount INTEGER NOT NULL
+```
+
+Aucune contrainte `FOREIGN KEY` sur `CustomerId`.
+
+### II.1.8 Scaffolding Register, Login, Logout
+
+```
+$ dotnet add package Microsoft.VisualStudio.Web.CodeGeneration.Design   # retiré après génération
+$ dotnet aspnet-codegenerator identity -dc TP_Refait.Data.AppIdentityDbContext --files "Account.Register;Account.Login;Account.Logout"
+```
+
+Générés : `Areas/Identity/Pages/Account/{Register,Login,Logout}.cshtml(.cs)` et `Views/Shared/_LoginPartial.cshtml`. Les autres pages (AccessDenied, Manage…) viennent de `Microsoft.AspNetCore.Identity.UI`.
+
+Ajout de City dans [Register.cshtml.cs](../TP_Refait/Areas/Identity/Pages/Account/Register.cshtml.cs) :
+
+- **InputModel** : `[Required(ErrorMessage = "La ville est obligatoire."), StringLength(100), Display(Name = "Ville")] public string City`.
+- **Vue** [Register.cshtml](../TP_Refait/Areas/Identity/Pages/Account/Register.cshtml) : champ `Input.City` entre l'e-mail et le mot de passe.
+- **OnPostAsync** : `user.City = Input.City.Trim();` avant `CreateAsync`. Après la création : `AddToRoleAsync(user, "Customer")`, puis création du client (II.2).
+
+## II.2 Inscription liée au client
+
+Après `CreateAsync`, `Register` appelle `IUserCustomerService.EnsureCustomerAsync(user)` ([Services/UserCustomerService.cs](../TP_Refait/Services/UserCustomerService.cs)). Cette méthode crée un `Customer` dont le nom est l'e-mail (abonnement Standard) dans `RentalDb.db`, puis enregistre `user.CustomerId` dans `IdentityDb.db`.
+
+Écart : l'énoncé dit « dans le catalogue », mais `Customer` est dans le contexte de **location** depuis le TP3.
+
+### Q8 : deux écritures dans deux bases
+
+**Le problème.** L'inscription fait trois écritures dans deux bases, sans transaction commune :
+
+1. `AspNetUsers` (IdentityDb) ;
+2. `Customers` (RentalDb) ;
+3. `AspNetUsers.CustomerId` (IdentityDb).
+
+Si (2) échoue (base de location indisponible, verrou SQLite, erreur de validation), l'utilisateur existe et peut se connecter, mais il **n'a pas de client**. Toute location échouerait (« Client introuvable »). Si (3) échoue, il reste un `Customer` **orphelin** et le compte ne le connaît pas. Une nouvelle tentative naïve créerait alors un **doublon**.
+
+**Stratégie 1 : compensation.** On essaie (2) et (3). En cas d'échec, on annule (1) avec `DeleteAsync(user)` et on affiche « inscription impossible, réessayez ».
+
+- Avantage : l'état est cohérent tout de suite.
+- Limites :
+  - la compensation **peut elle-même échouer** : panne pendant l'annulation, ou processus arrêté entre les deux écritures. On revient alors au cas incohérent, sans mécanisme de reprise ;
+  - un incident sur la base de location **empêche de s'inscrire**, alors que rien n'oblige à avoir un client avant la première location ;
+  - si (2) a réussi et (3) a échoué, il faut aussi supprimer le `Customer` : deux compensations sur deux bases.
+
+**Stratégie 2 (retenue) : création paresseuse et idempotente du Customer.** L'inscription tente (2) et (3). Un échec est **journalisé sans faire échouer l'inscription**. Chaque action qui a besoin du client appelle `EnsureCustomerAsync` : `Louer`, `MesLocations` et `Details` passent par `GetCustomerIdAsync(_userManager.GetUserId(User))`. Cette méthode :
+
+1. si `user.CustomerId` pointe sur un client qui existe → le renvoie ;
+2. sinon cherche un `Customer` qui porte **déjà** l'e-mail de l'utilisateur (cas « (2) réussi, (3) échoué ») → le **réutilise**, sans doublon ;
+3. sinon crée le `Customer` ;
+4. enregistre `CustomerId` sur l'utilisateur.
+
+Pourquoi c'est la plus robuste :
+
+- elle **converge** quel que soit le point de panne. Toute exécution reprend là où la précédente s'est arrêtée, ce qui en fait une opération idempotente ;
+- elle n'a pas besoin d'une compensation qui peut échouer à son tour ;
+- une panne de la base de location n'empêche ni l'inscription ni la connexion.
+
+Tests :
+
+- `Q8_client_manquant_cree_a_la_premiere_action` : utilisateur sans client. Sa première visite de Mes locations crée le client et pose le lien.
+- `Q8_client_cree_mais_lien_non_enregistre_pas_de_doublon` : client existant sans lien. Il est réutilisé et il n'y a qu'un seul `Customer` pour l'e-mail.
+- `II2_inscription_avec_ville_cree_utilisateur_et_client` : le cas normal.
+
+## II.3 Rôles et données initiales
+
+[Data/IdentitySeeder.cs](../TP_Refait/Data/IdentitySeeder.cs), appelé dans `Program.cs` avant `app.Run()` :
+
+- il crée les rôles `Admin` et `Customer` s'ils sont absents ;
+- il crée le compte `AdminSeed:Email` (`admin@cinema.local`, dans `appsettings.json` : ce n'est pas un secret) avec le mot de passe `AdminSeed:Password`, puis l'ajoute au rôle Admin ;
+- il est idempotent : il peut tourner à chaque démarrage (test `II3_roles_et_admin_crees_au_demarrage`) ;
+- si la base Identity n'est pas migrée, ou si le mot de passe est absent, il **journalise un avertissement** et ne crée pas l'admin. Il ne plante pas.
+
+**Le mot de passe n'est ni dans le code ni dans un fichier versionné.** Il est lu par la configuration standard d'ASP.NET Core :
+
+```csharp
+var password = config["AdminSeed:Password"];   // IConfiguration
+```
+
+Cette clé est alimentée par :
+
+- **User Secrets** en Development. `WebApplication.CreateBuilder` les ajoute automatiquement quand `UserSecretsId` est présent dans le `.csproj`. Le fichier est stocké **hors du dépôt**, dans `%APPDATA%\Microsoft\UserSecrets\<UserSecretsId>\secrets.json` :
+  ```
+  $ dotnet user-secrets init
+  $ dotnet user-secrets set "AdminSeed:Password" "<mot de passe>"
+  $ dotnet user-secrets list
+  AdminSeed:Password = ********
+  ```
+- **une variable d'environnement** ailleurs (Production, CI). `__` remplace `:` :
+  ```powershell
+  $env:AdminSeed__Password = "<mot de passe>"
+  ```
+- **les tests** : la fabrique génère un mot de passe aléatoire à chaque exécution et l'injecte dans la configuration.
+
+Le test `II3_mot_de_passe_admin_absent_du_depot` vérifie qu'aucun `appsettings*.json` ne contient de clé `Password`.
+
+## II.4 Autorisation
+
+| Ressource | Règle | Implémentation |
+|---|---|---|
+| Liste et détails des films | Anonyme | `[AllowAnonymous]` sur `Movie/Index` et `Movie/Details` (et sur `Genre/Index`) |
+| Création, édition, suppression de Genre et Movie | Rôle Admin | `[Authorize(Roles = "Admin")]` sur `MovieController` et `GenreController` |
+| Louer, Mes locations | Authentifié | `[Authorize]` sur `RentalController` |
+| Liste des utilisateurs | Rôle Admin | `[Authorize(Roles = "Admin")]` sur `UserManagementController` |
+
+Choix pour ce que le tableau ne précise pas :
+
+- `GenreController` n'avait que Index et Create au TP2. **Edit et Delete** sont ajoutés, car la règle II.4 les cite. Delete utilise `CanDeleteGenreAsync` (n°8).
+- `CustomerController` (TP3 : liste et création de clients) passe en **Admin**, car il expose des données personnelles.
+- Les actions TP1 de démonstration (`ByRelease`, `MovieCustomers`, `CustomerDetails`) et `AddReview` (TP3) restent **anonymes**, comme avant.
+- Le menu n'affiche « Mes locations » qu'aux utilisateurs connectés et « Utilisateurs » qu'aux admins.
+
+**UserManagement** ([Controllers/UserManagementController.cs](../TP_Refait/Controllers/UserManagementController.cs)) : `_userManager.Users.OrderBy(u => u.Email).Select(u => new UserListItemVm { Email, City, CustomerId })`. Il passe par `UserManager`, jamais par le DbContext.
+
+Tests : `Q9_Admin_anonyme_login_client_access_denied_admin_ok` (8 URL × 3 profils), `II4_consultation_anonyme`, `II4_Louer_et_MesLocations_authentifie` et `II4_UserManagement_emails_et_villes`.
+
+### Q9 : anonyme ou connecté sans le rôle sur `[Authorize(Roles = "Admin")]`
+
+| Profil | Résultat d'autorisation | Réponse HTTP observée |
+|---|---|---|
+| Anonyme | non **authentifié** → *Challenge* | `302 Found`, `Location: /Identity/Account/Login?ReturnUrl=%2FGenre%2FCreate` |
+| Connecté, rôle Customer | authentifié mais **non autorisé** → *Forbid* | `302 Found`, `Location: /Identity/Account/AccessDenied?ReturnUrl=%2FGenre%2FCreate`, puis `200` « Access denied » |
+| Connecté, rôle Admin | autorisé | `200 OK` |
+
+Trace (test `Q9_…`, 8 URL testées, toutes identiques) :
+
+```
+/Genre/Create anonyme : 302 http://localhost/Identity/Account/Login?ReturnUrl=%2FGenre%2FCreate
+/Genre/Create client  : 302 http://localhost/Identity/Account/AccessDenied?ReturnUrl=%2FGenre%2FCreate
+/Genre/Create admin   : 200
+/UserManagement anonyme : 302 http://localhost/Identity/Account/Login?ReturnUrl=%2FUserManagement
+/UserManagement client  : 302 http://localhost/Identity/Account/AccessDenied?ReturnUrl=%2FUserManagement
+/UserManagement admin   : 200
+```
+
+La différence correspond à **401** (« qui êtes-vous ? ») et **403** (« je sais qui vous êtes, c'est interdit »). Avec l'authentification par **cookie** d'Identity, le gestionnaire traduit ces deux cas en **redirections 302** vers des pages HTML : `LoginPath` pour le challenge (401), `AccessDeniedPath` pour le forbid (403). Une API avec JWT Bearer renverrait directement `401 Unauthorized` (avec `WWW-Authenticate: Bearer`) et `403 Forbidden`.
+
+## II.5 Louer un film
+
+[Controllers/RentalController.cs](../TP_Refait/Controllers/RentalController.cs) :
+
+```csharp
+[HttpPost("Rental/Louer/{movieId:int}")]
+[ValidateAntiForgeryToken]
+public async Task<IActionResult> Louer(int movieId)
+{
+    var customerId = await _userCustomers.GetCustomerIdAsync(_userManager.GetUserId(User)); // 1 (+ Q8)
+    if (customerId == null) return Challenge();
+    if (!await _movieService.ExistsAsync(movieId)) return NotFound();                      // 2 : existe
+    var error = await _rentalService.RentAsync(movieId, customerId.Value);                  // 2 : disponible ; 3
+    if (error != null) { TempData["Error"] = error; return RedirectToAction("Details", "Movie", new { id = movieId }); }
+    TempData["Success"] = "Location enregistrée.";
+    return RedirectToAction(nameof(MesLocations));                                          // 4
+}
+```
+
+- `RentalService.RentAsync` vérifie `IsAvailable`, passe le film à `false` (CinemaDb), crée le `Rental` (RentalDb) et compense si la deuxième écriture échoue.
+- `MesLocations` appelle `GetRentalHistoryAsync(customerId de l'utilisateur courant)`. **Aucun identifiant ne vient de la requête**, donc on ne peut pas lire les locations d'un autre client (test `II5_Louer_puis_MesLocations_seulement_les_miennes`).
+- L'ancienne action TP3 `POST /Movie/Rent/{id}`, où le client était choisi dans une liste, est **supprimée** : n'importe qui pouvait louer au nom de n'importe quel client.
+
+### Q10 : concurrence
+
+**Scénario de double location sans protection.** Deux clients A et B, film 7 disponible, deux requêtes HTTP traitées en parallèle (deux DbContext) :
+
+| t | Requête A | Requête B |
+|---|---|---|
+| t0 | `SELECT … WHERE Id = 7` → `IsAvailable = 1` | |
+| t1 | | `SELECT … WHERE Id = 7` → `IsAvailable = 1` |
+| t2 | `UPDATE Movies SET IsAvailable = 0 WHERE Id = 7` (1 ligne) | |
+| t3 | `INSERT INTO Rentals (MovieId = 7, CustomerId = A)` | |
+| t4 | | `UPDATE Movies SET IsAvailable = 0 WHERE Id = 7` (1 ligne : **rien ne l'empêche**) |
+| t5 | | `INSERT INTO Rentals (MovieId = 7, CustomerId = B)` |
+
+Les deux vérifications `if (!movie.IsAvailable)` ont réussi, car elles portaient sur une lecture **antérieure** à l'écriture de l'autre. Résultat : **deux locations** pour un seul exemplaire. C'est la condition de course *check-then-act* : vérifier, puis agir.
+
+**Protection implémentée : `[ConcurrencyCheck]` sur `Movie.IsAvailable`** (déjà posé au TP3, [Models/Movie.cs](../TP_Refait/Models/Movie.cs)). EF ajoute la valeur **lue** de la colonne dans le `WHERE` de l'`UPDATE` :
+
+```sql
+UPDATE "Movies" SET "IsAvailable" = @p0
+WHERE "Id" = @p1 AND "IsAvailable" = @p2      -- @p2 = 1 (valeur lue à t1)
+RETURNING 1;
+```
+
+À t4, la ligne vaut déjà `0`, donc **0 ligne modifiée**. EF lève `DbUpdateConcurrencyException` : « The database operation was expected to affect 1 row(s), but actually affected 0 row(s); data may have been modified or deleted since entities were loaded. »
+
+**Comportement quand l'exception est levée** (`RentalService.RentAsync`) :
+
+- l'exception est interceptée, **aucun `Rental` n'est créé**. L'écriture du catalogue a lieu **avant** celle de la location, donc la seconde requête s'arrête avant d'écrire dans RentalDb ;
+- l'utilisateur est redirigé vers la fiche du film avec le message métier « Ce film vient d'être loué par quelqu'un d'autre. » ;
+- on ne réessaie **pas** automatiquement : recharger les valeurs et écraser (*client wins*) ferait exactement la double location.
+
+`[ConcurrencyCheck]` plutôt que `RowVersion` :
+
+- SQLite n'a pas de type `rowversion` généré par la base. Il faudrait l'émuler avec un trigger ou une valeur gérée par l'application ;
+- seule la colonne `IsAvailable` porte l'invariant ;
+- un `RowVersion` ferait aussi échouer les mises à jour concurrentes **sans rapport**, comme un renommage par l'admin.
+
+Tests :
+
+- `Q10_deux_clients_au_meme_instant_une_seule_location` : reproduit t1 à t4 avec deux portées. La deuxième obtient le message et une seule location existe.
+- `Q10_ConcurrencyCheck_UPDATE_conditionnel_et_exception` : deux DbContext bruts, et la deuxième sauvegarde lève `DbUpdateConcurrencyException`.
+
+### Q11 : Details d'une location et IDOR
+
+Action `GET /Rental/Details/{id}` ([RentalController](../TP_Refait/Controllers/RentalController.cs), vue [Views/Rental/Details.cshtml](../TP_Refait/Views/Rental/Details.cshtml)).
+
+**La faille.** Première version du service :
+
+```csharp
+var rental = await _rentals.Query().Where(r => r.Id == rentalId).FirstOrDefaultAsync();
+```
+
+Le client B, connecté, remplace l'identifiant dans l'URL par celui d'une location de A. Les ids sont des entiers séquentiels, donc faciles à deviner. B **lit la location de A**. Démonstration : version vulnérable remise temporairement, puis tests Q11 :
+
+```
+B -> /Rental/Details/1 : 200        (attendu 404)
+Q11_service_controle_de_propriete : Expected: null
+  Actual: RentalHistoryItemVm { MovieId = 5, MovieName = "Q11 service", RentalId = 2, … }
+```
+
+`[Authorize]` ne protège pas ce cas : B **est** authentifié. Le problème n'est pas l'authentification mais l'**autorisation au niveau de l'objet**.
+
+**La correction : contrôle de propriété dans le service** ([Services/RentalService.cs](../TP_Refait/Services/RentalService.cs), `GetRentalDetailsAsync`). Le client propriétaire fait partie de la requête :
+
+```csharp
+.Where(r => r.Id == rentalId && r.CustomerId == customerId)   // customerId = utilisateur courant
+```
+
+`customerId` vient de l'utilisateur authentifié (`_userManager.GetUserId(User)` → `CustomerId`), **jamais** de la requête. Une location d'un autre client donne `null`, donc **404**, comme une location inexistante : on ne révèle même pas qu'elle existe (un 403 confirmerait l'id). Le contrôle est dans le **service** et non dans le contrôleur : tout futur appelant, API ou autre page, en bénéficie.
+
+Après correction :
+
+```
+B -> /Rental/Details/1 : 404
+```
+
+**Nom de la vulnérabilité :** **IDOR**, *Insecure Direct Object Reference* (référence directe non sécurisée à un objet). C'est un cas de **Broken Access Control** (OWASP Top 10, A01), que l'OWASP API Security appelle **BOLA**, *Broken Object Level Authorization*.
+
+---
+
+# Partie III : scénario
+
+Application réelle : bases SQLite vides créées par `dotnet ef database update` (trois contextes), puis `dotnet run`. L'admin est créé au démarrage depuis les User Secrets. Trace curl (cookies dans des fichiers `.jar`, jeton anti-falsification lu dans le formulaire de la page) :
+
+```
+### 1. Anonyme ouvre le catalogue
+$ curl -s http://localhost:5199/Movie
+HTTP 200
+films : Gladiator,Inception,Interstellar,
+lien « Mes locations » : 0 occurrence(s)
+
+### 2. Anonyme tente /Rental/MesLocations
+$ curl -s -i http://localhost:5199/Rental/MesLocations
+HTTP/1.1 302 Found
+Location: http://localhost:5199/Identity/Account/Login?ReturnUrl=%2FRental%2FMesLocations
+
+### 3. Inscription avec ville
+$ curl -i -X POST http://localhost:5199/Identity/Account/Register -d Input.Email=sami@exemple.tn -d Input.City=Sfax
+       -d Input.Password=*** -d Input.ConfirmPassword=*** -d __RequestVerificationToken=...
+HTTP/1.1 302 Found
+Location: /
+Set-Cookie: .AspNetCore.Identity.Application=...; path=/; samesite=lax; httponly
+(vérification, page /Customer en admin)  <td>sami@exemple.tn</td> <td>sami@exemple.tn</td> <td>Standard</td>
+(vérification, page /UserManagement)     sami@exemple.tn  Sfax  3        <- CustomerId = 3
+
+### 4. Client loue un film disponible (Gladiator, id 2)
+$ curl -i -X POST http://localhost:5199/Rental/Louer/2 -d __RequestVerificationToken=...   (cookie du client)
+HTTP/1.1 302 Found
+Location: /Rental/MesLocations
+$ curl -s http://localhost:5199/Rental/MesLocations
+<div id="success">Location enregistrée.</div>  <td>Gladiator</td> <td>21/12/2026 19:23</td>
+$ curl -s http://localhost:5199/Movie/Details/2
+<dt>Disponible:</dt> <dd>Non</dd>
+
+### 5. Même client loue le même film
+HTTP/1.1 302 Found
+Location: /Movie/Details/2
+<div class="alert alert-danger" id="error">Ce film est déjà loué.</div>
+
+### 6. Client tente Genre/Create
+HTTP/1.1 302 Found
+Location: http://localhost:5199/Identity/Account/AccessDenied?ReturnUrl=%2FGenre%2FCreate
+après redirection : HTTP 200 http://localhost:5199/Identity/Account/AccessDenied?ReturnUrl=%2FGenre%2FCreate
+<h1 class="text-danger">Access denied</h1>
+
+### 7. Admin crée un genre
+(connexion admin) HTTP/1.1 302 Found   Location: /
+$ curl -i -X POST http://localhost:5199/Genre/Create -d Name=Comédie -d __RequestVerificationToken=...
+HTTP/1.1 302 Found
+Location: /Genre
+/Genre : Action, Comédie, Drame, Science-fiction
+
+### 8. Admin ouvre la liste des utilisateurs
+$ curl -s http://localhost:5199/UserManagement   (cookie admin)
+HTTP 200
+ admin@cinema.local
+ sami@exemple.tn  Sfax  3
+```
+
+Le même scénario est automatisé dans `TP4ScenarioTests` (S1 à S8, exécutés dans l'ordre sur une même instance). Sortie :
+
+```
+S1  GET /Movie -> 200 OK   [catalogue]
+S2  GET /Rental/MesLocations -> 302 Found Location: http://localhost/Identity/Account/Login?ReturnUrl=%2FRental%2FMesLocations
+S3  POST /Identity/Account/Register -> 302 Found Location: /
+    AspNetUsers : Email=scenario-…@test.local City=Nabeul CustomerId=3
+    Customers   : Id=3 Name=scenario-…@test.local
+S4  POST /Rental/Louer/2 -> 302 Found Location: /Rental/MesLocations
+    Movies.IsAvailable(Gladiator) = false ; Rentals : 1 ligne
+S5  POST /Rental/Louer/2 -> 302 Found Location: /Movie/Details/2
+    Message : Ce film est déjà loué.
+S6  GET /Genre/Create -> 302 Found Location: http://localhost/Identity/Account/AccessDenied?ReturnUrl=%2FGenre%2FCreate
+S7  POST /Genre/Create -> 302 Found Location: /Genre
+S8  GET /UserManagement -> 200 OK
+      admin@cinema.local |
+      scenario-…@test.local | Nabeul
+```
+
+---
+
+# Tests
+
+```
+$ dotnet build
+    0 Avertissement(s)
+    0 Erreur(s)
+
+$ dotnet ef migrations list --context ApplicationDbContext   (base vide)
+20261205090729_InitialCreate (Pending) … 20261205091952_MovieValidation (Pending)      7 migrations
+$ dotnet ef migrations list --context RentalDbContext
+20261205090837_InitialRental (Pending) … 20261205091850_SeedRental (Pending)          3 migrations
+$ dotnet ef migrations list --context AppIdentityDbContext
+20261221181100_InitialIdentity (Pending)                                              1 migration
+$ dotnet ef database update --context <chacun des trois>
+Done.
+$ dotnet ef migrations has-pending-model-changes --context <chacun des trois>
+No changes have been made to the model since the last migration.
+
+$ dotnet test
+Réussi!  - échec : 0, réussite : 117, ignorée(s) : 0, total : 117
+```
+
+| Fichier | Contenu |
+|---|---|
+| `TP4PartITests.cs` | Q1 (erreur et correction), I.3, I.4 n°1 à 4, SQL n°4 / ToList trop tôt, I.5 n°5 à 12, Q4 (2 requêtes, join refusé), Q5 (Development et Production) |
+| `TP4PartIITests.cs` | II.1.6, II.1.7, II.2, Q8 (deux cas), II.3, Q9, II.4, II.5, Q10 (deux tests), Q11 (HTTP et service), scénario III S1 à S8 |
+| `TP1Tests.cs`, `TP2Tests.cs`, `TP3Tests.cs` | Tests des TP précédents, adaptés : client connecté en admin pour les pages devenues Admin ; location par `/Rental/Louer` ; le cas « client inconnu » est testé sur le service, car il n'est plus atteignable par HTTP |
+
+MongoDB doit tourner sur `localhost:27017` pour les tests d'avis. Chaque fabrique de test utilise ses propres bases SQLite temporaires migrées et sa propre base Mongo, supprimée à la fin.
+
+---
+
+# Ce qui n'a pas marché et comment je l'ai résolu
+
+1. **Q1 : `Unable to resolve service for type 'Microsoft.EntityFrameworkCore.DbContext'`** au premier lancement avec `GenericRepository(DbContext)`. Cause et solution : voir Q1. Chaque contexte est exposé comme `DbContext`, et le repository choisit celui dont le modèle contient `T`.
+2. **Seed de la fabrique de tests : récursion.** La première version de `TP4AppFactory.Seed` appelait `Services.CreateScope()` pour obtenir le `RentalDbContext`. Or `Services` démarre le serveur, qui appelait `CreateHost`, qui appelait `Seed`… Correction : un second point d'extension `SeedRental(RentalDbContext)`, appelé dans `CreateHost` avec le contexte de la même portée.
+3. **SQL n°4 : un seul paramètre pour Skip et Take.** Avec page 2 et taille 3, EF a émis `LIMIT @p OFFSET @p`, car les deux valeurs sont égales et EF réutilise le paramètre. Le test utilise page 3 et taille 2 pour un SQL lisible (`LIMIT @p2 OFFSET @p`).
+4. **Un test faux** (n°7) : j'attendais « Blade Runner » pour le mot-clé `in`, mais le titre ne contient pas « in ». J'ai corrigé le test, pas le code.
+5. **Vulnérabilités NuGet.** `Microsoft.AspNetCore.Identity.EntityFrameworkCore` 10.0.12 était signalé (GHSA-47j5-f64q-w7xc, GHSA-fq9x-gv3c-8fxr). Les versions 10.0.14+ exigent EF Core ≥ même version (erreur NU1605). Tous les paquets EF Core et Identity sont alignés sur **10.0.16**, sans changement de modèle : `has-pending-model-changes` ne signale rien pour les trois contextes. `dotnet-ef` est passé en 10.0.16. Le paquet de scaffolding (`Microsoft.VisualStudio.Web.CodeGeneration.Design`, qui tire des `NuGet.*` signalés) est retiré après génération.
+6. **Admin introuvable dans les tests.** Au démarrage, `Program.cs` lance le seeder **avant** que la fabrique de tests ait migré `IdentityDb`, donc le seeder s'arrête (« migrations en attente »). Correction : la fabrique relance `IdentitySeeder.SeedAsync` après les migrations. Le seeder est idempotent.
+7. **Tests TP1 à TP3 cassés par l'autorisation** : 302 vers Login sur Create, Edit, Delete et Customer. Les tests utilisent maintenant un client connecté en admin par la vraie page de connexion. Un test d'avis prenait son jeton anti-falsification sur `/Movie/Create`, devenue Admin : il le prend maintenant sur la fiche du film.
+8. **Encodage dans curl (Git Bash)** : `--data-urlencode "Name=Comédie"` a envoyé `%E9` (Latin-1) au lieu de `%C3%A9`, et le genre a été enregistré avec un caractère invalide. Le genre a été supprimé par l'admin (Delete du TP4), puis recréé avec `--data "Name=Com%C3%A9die"`.
+9. **Avertissements xUnit1031** (`.Result` dans des tests synchrones) : les tests concernés sont passés en `async Task`, et le build revient à 0 avertissement.
+
+# Écarts assumés par rapport à l'énoncé
+
+- `CatalogDbContext` s'appelle `ApplicationDbContext` (TP2), et `Customer` est dans `RentalDbContext` (TP3). Les renommer ou les déplacer imposerait de réécrire des migrations commitées.
+- `IGenericRepository<T>` expose en plus `IQueryable<T> Query()`, ce que l'énoncé autorise en I.5.
+- `POST /Movie/Rent/{id}` (TP3) est remplacé par `POST /Rental/Louer/{movieId}`.
+- Genre Edit et Delete sont créés (cités en II.4). Les pages Customer sont réservées à l'Admin. `AddReview` reste anonyme.
+- Le compte rendu est ce fichier Markdown, versionné avec le code. Les « captures » sont des traces texte (curl et sorties de tests) : elles sont reproductibles avec les commandes indiquées.
