@@ -44,3 +44,11 @@ public class MostRentedMovieVm
     public string MovieName { get; set; } = "";
     public int RentalCount { get; set; }
 }
+
+// TP4-II.4 : ligne de la liste des utilisateurs (UserManagement)
+public class UserListItemVm
+{
+    public string Email { get; set; } = "";
+    public string? City { get; set; }
+    public int? CustomerId { get; set; }
+}

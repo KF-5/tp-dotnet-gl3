@@ -1,5 +1,7 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Rendering;
+using TP_Refait.Data;
 using TP_Refait.Models;
 using TP_Refait.Services;
 using TP_Refait.ViewModels;
@@ -8,20 +10,18 @@ namespace TP_Refait.Controllers;
 
 // TP4-I.1 : Controller -> Service -> Repository -> DbContext.
 // Le contrôleur ne référence plus aucun DbContext ni IMongoDatabase : il ne connaît que des services.
+// TP4-II.4 : par défaut, rôle Admin (création, édition, suppression). Les actions de consultation
+// portent [AllowAnonymous]. La location est passée dans RentalController (POST /Rental/Louer/{movieId}).
+[Authorize(Roles = IdentitySeeder.AdminRole)]
 public class MovieController : Controller
 {
     private readonly IMovieService _movieService;
-    private readonly IRentalService _rentalService;     // TP3-4.1 : location sur deux bases
     private readonly IReviewService _reviewService;     // TP3-5  : avis (MongoDB)
-    private readonly ICustomerService _customerService; // TP3-4.1 : clients pour le bouton « Louer »
 
-    public MovieController(IMovieService movieService, IRentalService rentalService,
-                           IReviewService reviewService, ICustomerService customerService)
+    public MovieController(IMovieService movieService, IReviewService reviewService)
     {
         _movieService = movieService;
-        _rentalService = rentalService;
         _reviewService = reviewService;
-        _customerService = customerService;
     }
 
     // TP1-Q5 et Q6 : liste statique de clients
@@ -44,6 +44,7 @@ public class MovieController : Controller
     // Order : /Movie est l'URL utilisée pour générer les liens (Order le plus petit)
     [Route("Movie", Order = 0)]
     [Route("Movie/Index", Order = 1)]
+    [AllowAnonymous]   // TP4-II.4 : liste des films en accès anonyme
     public async Task<IActionResult> Index(string? sortOrder, int page = 1, int pageSize = 5)
     {
         // Paramètres des liens de tri : un 2e clic sur une colonne inverse l'ordre.
@@ -60,13 +61,11 @@ public class MovieController : Controller
     }
 
     // GET /Movie/Details/1  (TP1-Q7 ; TP3-5 : film (SQL) + avis et note moyenne (MongoDB))
+    [AllowAnonymous]   // TP4-II.4 : détails des films en accès anonyme
     public async Task<IActionResult> Details(int id)
     {
         var movie = await _movieService.GetDetailsAsync(id);
         if (movie == null) return NotFound();
-
-        // TP3-4.1 : liste des clients (base de location) pour le formulaire « Louer »
-        ViewBag.Customers = new SelectList(await _customerService.GetAllAsync(), "Id", "Name");
 
         var vm = new MovieDetailsViewModel
         {
@@ -77,18 +76,12 @@ public class MovieController : Controller
         return View(vm);
     }
 
-    // POST /Movie/Rent/1  (TP3-4.1 : jeton anti-falsification, appel du service de location)
-    [HttpPost]
-    [ValidateAntiForgeryToken]
-    public async Task<IActionResult> Rent(int id, int customerId)
-    {
-        var error = await _rentalService.RentAsync(id, customerId);
-        if (error != null)
-            TempData["Error"] = error;       // affiché dans la vue Details
-        return RedirectToAction(nameof(Details), new { id });
-    }
+    // TP3-4.1 : l'action POST /Movie/Rent/{id} (client choisi dans une liste) est remplacée au TP4-II.5
+    // par POST /Rental/Louer/{movieId} (client = utilisateur connecté).
 
     // POST /Movie/AddReview/1  (TP3-5 : formulaire « Donner un avis » ; règles dans IReviewService)
+    // TP4 : comportement du TP3 conservé (non listé dans le tableau II.4) -> anonyme.
+    [AllowAnonymous]
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> AddReview(int id, int rating, string? comment,
@@ -171,6 +164,7 @@ public class MovieController : Controller
 
     // TP1-Q1 à Q4 : /Movie/released/2020/03  ou  /Movie/released/2020
     [Route("Movie/released/{year:int:length(4)}/{month:int:range(1,12)?}")]
+    [AllowAnonymous]   // TP1 : démonstration de routage (consultation)
     public IActionResult ByRelease(int year, int? month)
     {
         return Content(month is null
@@ -180,6 +174,7 @@ public class MovieController : Controller
 
     // GET /Movie/MovieCustomers/1
     // TP1-Q5 : un film + la liste des clients dans une seule vue (MovieCustomerViewModel).
+    [AllowAnonymous]   // TP1 : consultation
     public async Task<IActionResult> MovieCustomers(int id)
     {
         var movie = await _movieService.GetDetailsAsync(id);
@@ -195,6 +190,7 @@ public class MovieController : Controller
 
     // GET /Movie/CustomerDetails/2
     // TP1-Q6 : recherche dans la liste statique, nom via Content() ou « Client introuvable »
+    [AllowAnonymous]   // TP1 : consultation (liste statique)
     public IActionResult CustomerDetails(int id)
     {
         var customer = _customers.FirstOrDefault(c => c.Id == id);

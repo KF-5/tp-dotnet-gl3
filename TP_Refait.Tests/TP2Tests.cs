@@ -15,7 +15,7 @@ public class TP2CrudTests : IClassFixture<TestAppFactory>
     public TP2CrudTests(TestAppFactory factory)
     {
         _factory = factory;
-        _client = factory.CreateNoRedirectClient();
+        _client = factory.CreateAdminClient();   // TP4 : CRUD réservé au rôle Admin
     }
 
     private int AddMovie(string name, Guid genreId, bool isAvailable = true)

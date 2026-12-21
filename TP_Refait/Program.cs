@@ -1,6 +1,8 @@
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using MongoDB.Driver;
 using TP_Refait.Data;
+using TP_Refait.Models;
 using TP_Refait.Repositories;
 using TP_Refait.Services;
 
@@ -53,6 +55,29 @@ builder.Services.AddScoped<ICustomerService, CustomerService>();
 builder.Services.AddScoped<IRentalService, RentalService>();
 builder.Services.AddScoped<IReviewService, ReviewService>();
 
+// TP4-II.1 / Q6 : Identity dans un TROISIÈME contexte, sur sa propre base (IdentityDb.db)
+builder.Services.AddDbContext<AppIdentityDbContext>(options =>
+    options.UseSqlite(builder.Configuration.GetConnectionString("IdentityConnection")));
+
+// TP4-II.1.4 : enregistrement de l'énoncé
+builder.Services.AddDefaultIdentity<ApplicationUser>(o => o.SignIn.RequireConfirmedAccount = false)
+    .AddRoles<IdentityRole>()
+    .AddEntityFrameworkStores<AppIdentityDbContext>();
+builder.Services.AddRazorPages();
+
+// TP4-II.1.6 : politique de mot de passe
+builder.Services.Configure<IdentityOptions>(o =>
+{
+    o.Password.RequiredLength = 8;
+    o.Password.RequireDigit = true;
+    o.Password.RequireUppercase = true;
+    o.Password.RequireLowercase = true;
+    o.Password.RequireNonAlphanumeric = false;
+});
+
+// TP4-II.2 / Q8 : lien utilisateur -> Customer (création idempotente et paresseuse)
+builder.Services.AddScoped<IUserCustomerService, UserCustomerService>();
+
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.
@@ -66,6 +91,10 @@ if (!app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 app.UseRouting();
 
+// TP4-II.1.5 : UseAuthentication AVANT UseAuthorization (Q7 : voir docs/TP4.md pour l'inversion).
+// UseAuthentication lit le cookie et remplit HttpContext.User ; UseAuthorization décide ensuite,
+// d'après ce User, si l'endpoint ([Authorize], [AllowAnonymous]) est accessible.
+app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapStaticAssets();
@@ -91,5 +120,10 @@ app.MapControllerRoute(
     pattern: "{controller=Home}/{action=Index}/{id?}")
     .WithStaticAssets();
 
+
+app.MapRazorPages();   // TP4-II.1.5 : pages Identity (/Identity/Account/Login, Register, Logout...)
+
+// TP4-II.3 : rôles Admin/Customer et compte admin, si absents
+await IdentitySeeder.SeedAsync(app.Services);
 
 app.Run();

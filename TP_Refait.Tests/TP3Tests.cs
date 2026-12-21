@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using MongoDB.Bson;
+using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using TP_Refait.Models;
 
@@ -16,7 +17,7 @@ public class TP3CustomerTests : IClassFixture<TestAppFactory>
     public TP3CustomerTests(TestAppFactory factory)
     {
         _factory = factory;
-        _client = factory.CreateNoRedirectClient();
+        _client = factory.CreateAdminClient();   // TP4 : clients réservés au rôle Admin
     }
 
     private static string Sql(string html)
@@ -117,15 +118,17 @@ public class TP3CustomerTests : IClassFixture<TestAppFactory>
 }
 
 // TP3-4 : ajout d'un film (validation en français) et location sur deux bases
+// TP4 : Create est réservé à l'admin ; la location se fait par POST /Rental/Louer/{movieId} avec
+// l'utilisateur connecté (l'ancienne action POST /Movie/Rent/{id}?customerId=... n'existe plus).
 public class TP3MovieRentalTests : IClassFixture<TestAppFactory>
 {
     private readonly TestAppFactory _factory;
-    private readonly HttpClient _client;
+    private readonly HttpClient _client;     // admin
 
     public TP3MovieRentalTests(TestAppFactory factory)
     {
         _factory = factory;
-        _client = factory.CreateNoRedirectClient();
+        _client = factory.CreateAdminClient();
     }
 
     private int AddMovie(string name)
@@ -137,11 +140,15 @@ public class TP3MovieRentalTests : IClassFixture<TestAppFactory>
             return movie.Id;
         });
 
-    // Le jeton anti-falsification n'est pas lié à un formulaire : on le prend sur /Movie/Create
-    // (page qui ne dépend pas de MongoDB).
-    private Task<HttpResponseMessage> RentAsync(int movieId, int customerId)
-        => Http.PostFormAsync(_client, "/Movie/Create", $"/Movie/Rent/{movieId}",
-            new Dictionary<string, string> { ["customerId"] = customerId.ToString() });
+    private static string NewEmail() => $"client-{Guid.NewGuid():N}@test.local";
+
+    // Jeton anti-falsification pris sur Mes locations (formulaire de déconnexion du menu ; pas de MongoDB)
+    private static Task<HttpResponseMessage> RentAsync(HttpClient client, int movieId)
+        => Http.PostFormAsync(client, "/Rental/MesLocations", $"/Rental/Louer/{movieId}",
+            new Dictionary<string, string>());
+
+    private int CustomerIdOf(string email)
+        => _factory.WithIdentity(db => db.Users.Single(u => u.Email == email).CustomerId!.Value);
 
     [Fact]
     public void Seed_du_catalogue_genres_json_et_films()
@@ -208,30 +215,36 @@ public class TP3MovieRentalTests : IClassFixture<TestAppFactory>
     public async Task Location_modifie_les_deux_bases_et_refuse_une_2e_location()
     {
         var id = AddMovie("Film à louer");
+        var emailA = NewEmail();
+        var clientA = _factory.CreateCustomerClient(emailA);
 
-        // 1re location : OK
-        var first = await RentAsync(id, customerId: 1);
+        // 1re location : OK, redirection vers Mes locations
+        var first = await RentAsync(clientA, id);
         Assert.Equal(HttpStatusCode.Redirect, first.StatusCode);
-        Assert.Equal($"/Movie/Details/{id}", first.Headers.Location?.OriginalString);
+        Assert.Equal("/Rental/MesLocations", first.Headers.Location?.OriginalString);
 
         Assert.False(_factory.WithCatalog(db => db.Movies.AsNoTracking().Single(m => m.Id == id).IsAvailable));
         var rentals = _factory.WithRental(db => db.Rentals.AsNoTracking().Where(r => r.MovieId == id).ToList());
         var rental = Assert.Single(rentals);
-        Assert.Equal(1, rental.CustomerId);
+        Assert.Equal(CustomerIdOf(emailA), rental.CustomerId);
         Assert.True((DateTime.UtcNow - rental.RentedAt).Duration() < TimeSpan.FromMinutes(1));
 
-        // 2e location du même film : refusée, pas de nouvelle ligne Rental
-        var second = await RentAsync(id, customerId: 2);
+        // 2e location du même film par un autre client : refusée, pas de nouvelle ligne Rental
+        var second = await RentAsync(_factory.CreateCustomerClient(NewEmail()), id);
         Assert.Equal(HttpStatusCode.Redirect, second.StatusCode);
+        Assert.Equal($"/Movie/Details/{id}", second.Headers.Location?.OriginalString);
         Assert.Single(_factory.WithRental(db => db.Rentals.Where(r => r.MovieId == id).ToList()));
     }
 
     [Fact]
     public async Task Location_client_inconnu_refusee_film_reste_disponible()
     {
+        // Plus atteignable par HTTP (le client est celui de l'utilisateur connecté) : test du service.
         var id = AddMovie("Film client inconnu");
-        await RentAsync(id, customerId: 999);
+        using var scope = _factory.Services.CreateScope();
+        var error = await scope.ServiceProvider.GetRequiredService<Services.IRentalService>().RentAsync(id, 999);
 
+        Assert.Equal("Client introuvable.", error);
         Assert.True(_factory.WithCatalog(db => db.Movies.AsNoTracking().Single(m => m.Id == id).IsAvailable));
         Assert.Empty(_factory.WithRental(db => db.Rentals.Where(r => r.MovieId == id).ToList()));
     }
@@ -240,8 +253,8 @@ public class TP3MovieRentalTests : IClassFixture<TestAppFactory>
     public async Task Location_sans_jeton_refusee()
     {
         var id = AddMovie("Film sans jeton");
-        var response = await _client.PostAsync($"/Movie/Rent/{id}",
-            new FormUrlEncodedContent(new Dictionary<string, string> { ["customerId"] = "1" }));
+        var client = _factory.CreateCustomerClient(NewEmail());
+        var response = await client.PostAsync($"/Rental/Louer/{id}", new FormUrlEncodedContent(new Dictionary<string, string>()));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.True(_factory.WithCatalog(db => db.Movies.AsNoTracking().Single(m => m.Id == id).IsAvailable));
@@ -253,19 +266,25 @@ public class TP3MovieRentalTests : IClassFixture<TestAppFactory>
     public async Task Details_bouton_Louer_seulement_si_disponible_et_message_d_erreur()
     {
         var id = AddMovie("Film Details");
+        var client = _factory.CreateCustomerClient(NewEmail());
 
-        var before = Http.Decode(await _client.GetStringAsync($"/Movie/Details/{id}"));
+        // Anonyme : pas de bouton, invitation à se connecter
+        var anonymous = Http.Decode(await _factory.CreateClient().GetStringAsync($"/Movie/Details/{id}"));
+        Assert.DoesNotContain(">Louer</button>", anonymous);
+        Assert.Contains("pour louer ce film", anonymous);
+
+        var before = Http.Decode(await client.GetStringAsync($"/Movie/Details/{id}"));
         Assert.Contains(">Louer</button>", before);
-        Assert.Contains("<option value=\"1\">Amal Ben Salah</option>", before);
+        Assert.Contains($"action=\"/Rental/Louer/{id}\"", before);
 
-        await RentAsync(id, customerId: 1);
-        var after = Http.Decode(await _client.GetStringAsync($"/Movie/Details/{id}"));
+        await RentAsync(client, id);
+        var after = Http.Decode(await client.GetStringAsync($"/Movie/Details/{id}"));
         Assert.DoesNotContain(">Louer</button>", after);
         Assert.Contains("<dd>Non</dd>", after);
 
         // 2e location : le message d'erreur du service est affiché sur Details
-        await RentAsync(id, customerId: 2);
-        var withError = Http.Decode(await _client.GetStringAsync($"/Movie/Details/{id}"));
+        await RentAsync(client, id);
+        var withError = Http.Decode(await client.GetStringAsync($"/Movie/Details/{id}"));
         Assert.Contains("Ce film est déjà loué.", withError);
     }
 }
@@ -402,7 +421,7 @@ public class TP3ReviewTests : IClassFixture<TestAppFactory>
         var response = await PostReviewAsync(id, new Dictionary<string, string> { ["rating"] = "4" });
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
 
-        var token = await Http.GetTokenAsync(_client, "/Movie/Create");
+        var token = await Http.GetTokenAsync(_client, $"/Movie/Details/{id}");   // TP4 : /Movie/Create est réservé à l'admin
         var notFound = await _client.PostAsync("/Movie/AddReview/99999", new FormUrlEncodedContent(
             new Dictionary<string, string> { ["rating"] = "4", ["__RequestVerificationToken"] = token }));
         Assert.Equal(HttpStatusCode.NotFound, notFound.StatusCode);

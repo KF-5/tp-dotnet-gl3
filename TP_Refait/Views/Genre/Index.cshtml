@@ -1,6 +1,5 @@
 @* TP2-II : vue Index (modèle List du scaffolding).
-   Les liens Edit/Details/Delete générés par le scaffolding sont retirés : ces actions n'existent pas
-   dans GenreController (l'énoncé ne demande que Index et Create). *@
+   TP4-II.4 : liens Edit et Delete ajoutés (actions créées au TP4, rôle Admin).  *@
 @model IEnumerable<TP_Refait.Models.Genre>
 
 @{
@@ -25,6 +24,10 @@
         <tr>
             <td>
                 @Html.DisplayFor(modelItem => item.Name)
+            </td>
+            <td>
+                <a asp-action="Edit" asp-route-id="@item.Id">Edit</a> |
+                <a asp-action="Delete" asp-route-id="@item.Id">Delete</a>
             </td>
         </tr>
 }

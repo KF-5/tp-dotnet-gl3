@@ -1,0 +1,22 @@
+@* TP4-II.4 : liste des utilisateurs (Admin) *@
+@model List<TP_Refait.ViewModels.UserListItemVm>
+@{
+    ViewData["Title"] = "Utilisateurs";
+}
+
+<h2>Utilisateurs</h2>
+<table class="table" id="users">
+    <thead>
+        <tr><th>E-mail</th><th>Ville</th><th>Client n°</th></tr>
+    </thead>
+    <tbody>
+        @foreach (var u in Model)
+        {
+            <tr>
+                <td>@u.Email</td>
+                <td>@u.City</td>
+                <td>@u.CustomerId</td>
+            </tr>
+        }
+    </tbody>
+</table>

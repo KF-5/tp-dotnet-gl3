@@ -40,12 +40,16 @@
             <dd id="average">@(Model.AverageRating is double avg ? avg.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " / 5" : "Pas encore de note")</dd>
         </dl>
 
-        @if (movie.IsAvailable)
+        @* TP4-II.5 : le client est l'utilisateur connecté (plus de liste de clients) *@
+        @if (movie.IsAvailable && User.Identity?.IsAuthenticated == true)
         {
-            <form asp-action="Rent" asp-route-id="@movie.Id" method="post" class="d-flex gap-2 mt-3">
-                <select name="customerId" asp-items="ViewBag.Customers" class="form-select w-auto"></select>
+            <form asp-controller="Rental" asp-action="Louer" asp-route-movieId="@movie.Id" method="post" class="mt-3">
                 <button type="submit" class="btn btn-primary">Louer</button>
             </form>
+        }
+        else if (movie.IsAvailable)
+        {
+            <p class="mt-3"><a asp-area="Identity" asp-page="/Account/Login" asp-route-returnUrl="@Url.Action("Details", "Movie", new { id = movie.Id })">Connectez-vous</a> pour louer ce film.</p>
         }
     </div>
 </div>

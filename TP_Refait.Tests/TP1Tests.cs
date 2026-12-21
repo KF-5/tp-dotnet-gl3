@@ -23,7 +23,8 @@ public class TP1Tests : IClassFixture<TP1AppFactory>
 {
     private readonly HttpClient _client;
 
-    public TP1Tests(TP1AppFactory factory) => _client = factory.CreateClient();
+    // TP4 : /Movie/Edit est réservé au rôle Admin -> client connecté en admin
+    public TP1Tests(TP1AppFactory factory) => _client = factory.CreateAdminClient(followRedirects: true);
 
     [Theory]
     [InlineData("/Movie")]

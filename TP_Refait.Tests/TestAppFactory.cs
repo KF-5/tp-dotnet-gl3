@@ -20,6 +20,11 @@ public class TestAppFactory : WebApplicationFactory<Program>
 
     public string MongoDatabaseName { get; } = "CinemaReviews_Tests_" + Guid.NewGuid().ToString("N");
 
+    // TP4-II.3 : compte admin de test. Mot de passe aléatoire, généré à chaque exécution et fourni par
+    // la configuration (comme le ferait une variable d'environnement) : il n'existe nulle part ailleurs.
+    public string AdminEmail => "admin@cinema.local";   // appsettings.json, AdminSeed:Email
+    public string AdminPassword { get; } = "Adm" + Guid.NewGuid().ToString("N")[..12] + "X9";
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         Directory.CreateDirectory(_dir);
@@ -28,22 +33,30 @@ public class TestAppFactory : WebApplicationFactory<Program>
             {
                 ["ConnectionStrings:DefaultConnection"] = $"Data Source={Path.Combine(_dir, "CinemaDb.db")}",
                 ["ConnectionStrings:DefaultConnection2"] = $"Data Source={Path.Combine(_dir, "RentalDb.db")}",
+                ["ConnectionStrings:IdentityConnection"] = $"Data Source={Path.Combine(_dir, "IdentityDb.db")}",
                 // Base MongoDB propre à la fabrique ; échec rapide (3 s) si MongoDB ne répond pas.
                 ["ConnectionStrings:MongoDb"] =
                     $"mongodb://localhost:27017/{MongoDatabaseName}?serverSelectionTimeoutMS=3000",
+                ["AdminSeed:Password"] = AdminPassword,
             }));
     }
 
     protected override IHost CreateHost(IHostBuilder builder)
     {
         var host = base.CreateHost(builder);
-        using var scope = host.Services.CreateScope();
-        var catalog = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        catalog.Database.Migrate();
-        var rental = scope.ServiceProvider.GetRequiredService<RentalDbContext>();
-        rental.Database.Migrate();
-        Seed(catalog);
-        SeedRental(rental);
+        using (var scope = host.Services.CreateScope())
+        {
+            var catalog = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            catalog.Database.Migrate();
+            var rental = scope.ServiceProvider.GetRequiredService<RentalDbContext>();
+            rental.Database.Migrate();
+            scope.ServiceProvider.GetRequiredService<AppIdentityDbContext>().Database.Migrate();
+            Seed(catalog);
+            SeedRental(rental);
+        }
+        // Au démarrage de Program.cs, la base Identity n'était pas encore migrée : le seeder s'était
+        // arrêté (migrations en attente). On le relance une fois la base prête.
+        IdentitySeeder.SeedAsync(host.Services).GetAwaiter().GetResult();
         return host;
     }
 
@@ -65,9 +78,32 @@ public class TestAppFactory : WebApplicationFactory<Program>
         return action(scope.ServiceProvider.GetRequiredService<RentalDbContext>());
     }
 
+    // Accès direct à la base Identity.
+    public T WithIdentity<T>(Func<AppIdentityDbContext, T> action)
+    {
+        using var scope = Services.CreateScope();
+        return action(scope.ServiceProvider.GetRequiredService<AppIdentityDbContext>());
+    }
+
     // Client qui ne suit pas les redirections (pour vérifier les 302).
     public HttpClient CreateNoRedirectClient()
         => CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+    // Client connecté avec l'administrateur (page de connexion réelle, cookie conservé par le client).
+    public HttpClient CreateAdminClient(bool followRedirects = false)
+    {
+        var client = followRedirects ? CreateClient() : CreateNoRedirectClient();
+        Http.LoginAsync(client, AdminEmail, AdminPassword).GetAwaiter().GetResult();
+        return client;
+    }
+
+    // Client connecté avec un nouvel utilisateur inscrit par la page Register (rôle Customer).
+    public HttpClient CreateCustomerClient(string email, string city = "Tunis", bool followRedirects = false)
+    {
+        var client = followRedirects ? CreateClient() : CreateNoRedirectClient();
+        Http.RegisterAsync(client, email, Http.CustomerPassword, city).GetAwaiter().GetResult();
+        return client;
+    }
 
     // Base MongoDB de test (pour lire les documents bruts)
     public IMongoDatabase MongoDatabase => Services.GetRequiredService<IMongoDatabase>();

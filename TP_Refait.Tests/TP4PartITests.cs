@@ -115,7 +115,7 @@ public class TP4PartITests : IClassFixture<TP4AppFactory>
     }
 
     [Fact]
-    public void Q1_corrige_le_repository_generique_choisit_le_bon_contexte()
+    public async Task Q1_corrige_le_repository_generique_choisit_le_bon_contexte()
     {
         using var scope = _factory.Services.CreateScope();
         var sp = scope.ServiceProvider;
@@ -123,24 +123,24 @@ public class TP4PartITests : IClassFixture<TP4AppFactory>
         var genres = sp.GetRequiredService<IGenericRepository<Genre>>();
         var customers = sp.GetRequiredService<IGenericRepository<Customer>>();
 
-        Assert.Equal(3, genres.GetAllAsync().Result.Count);                          // CinemaDb
-        Assert.Equal(2, customers.GetAllAsync().Result.Count);                       // RentalDb
-        Assert.Single(customers.FindAsync(c => c.Name.StartsWith("Amal")).Result);
+        Assert.Equal(3, (await genres.GetAllAsync()).Count);                          // CinemaDb
+        Assert.Equal(2, (await customers.GetAllAsync()).Count);                       // RentalDb
+        Assert.Single(await customers.FindAsync(c => c.Name.StartsWith("Amal")));
     }
 
     // ---------------- I.3 ----------------
 
     [Fact]
-    public void I3_MovieRepository_GetAvailable_et_GetByGenre_avec_Genre_charge()
+    public async Task I3_MovieRepository_GetAvailable_et_GetByGenre_avec_Genre_charge()
     {
         using var scope = _factory.Services.CreateScope();
         var repo = scope.ServiceProvider.GetRequiredService<IMovieRepository>();
 
-        var available = repo.GetAvailableAsync().Result;
+        var available = await repo.GetAvailableAsync();
         Assert.DoesNotContain(available, m => m.Name == "Dune");
         Assert.All(available, m => Assert.NotNull(m.Genre));          // eager loading
 
-        var action = repo.GetByGenreAsync(TestData.Action).Result;
+        var action = await repo.GetByGenreAsync(TestData.Action);
         Assert.Equal(new[] { "Gladiator", "Heat" }, action.Select(m => m.Name).OrderBy(n => n));
         Assert.All(action, m => Assert.Equal("Action", m.Genre!.Name));
     }
@@ -286,14 +286,14 @@ public class TP4PartITests : IClassFixture<TP4AppFactory>
     // ---------------- I.6 / Q4 ----------------
 
     [Fact]
-    public void I6_Q4_historique_titres_et_dates_en_deux_requetes()
+    public async Task I6_Q4_historique_titres_et_dates_en_deux_requetes()
     {
         using var scope = _factory.Services.CreateScope();
         var s = scope.ServiceProvider.GetRequiredService<IRentalService>();
 
         while (_factory.Sql.Commands.TryDequeue(out _)) { }
         _factory.Sql.Enabled = true;
-        var history = s.GetRentalHistoryAsync(1).Result;
+        var history = await s.GetRentalHistoryAsync(1);
         _factory.Sql.Enabled = false;
 
         Assert.Equal(new[] { "Dune", "Inception", "Gladiator", "Inception" }, history.Select(h => h.MovieName));
@@ -334,7 +334,7 @@ public class TP4Q5LifetimeTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void Q5_Production_dependance_captive_meme_DbContext_pour_toutes_les_requetes()
+    public async Task Q5_Production_dependance_captive_meme_DbContext_pour_toutes_les_requetes()
     {
         using var factory = new SingletonMovieServiceFactory("Production");
         factory.CreateClient();
@@ -345,10 +345,10 @@ public class TP4Q5LifetimeTests(ITestOutputHelper output)
         Assert.Same(s1, s2);                    // une seule instance pour toute l'application...
 
         // ...donc un seul DbContext capturé : son change tracker garde la 1re version de l'entité.
-        Assert.Equal("Inception", s1.GetByIdAsync(1).Result!.Name);
+        Assert.Equal("Inception", (await s1.GetByIdAsync(1))!.Name);
         factory.WithCatalog(db => db.Database.ExecuteSqlRaw("UPDATE \"Movies\" SET \"Name\" = 'Inception (modifié)' WHERE \"Id\" = 1"));
         Assert.Equal("Inception (modifié)", factory.WithCatalog(db => db.Movies.AsNoTracking().Single(m => m.Id == 1).Name));
-        Assert.Equal("Inception", s2.GetByIdAsync(1).Result!.Name);   // donnée périmée
+        Assert.Equal("Inception", (await s2.GetByIdAsync(1))!.Name);   // donnée périmée
     }
 }
 

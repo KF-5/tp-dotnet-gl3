@@ -1,0 +1,26 @@
+@* TP4-II.4 : suppression d'un genre (Admin) ; TP4-I.5 n°8 : seulement s'il ne contient aucun film *@
+@model TP_Refait.Models.Genre
+@{
+    ViewData["Title"] = "Delete";
+    var canDelete = ViewBag.CanDelete is bool b && b;
+}
+
+<h1>Delete</h1>
+@if (TempData["Error"] is string error)
+{
+    <div class="alert alert-danger" id="error">@error</div>
+}
+<h3>@Model.Name</h3>
+@if (canDelete)
+{
+    <form asp-action="Delete">
+        <input type="hidden" asp-for="Id" />
+        <input type="submit" value="Delete" class="btn btn-danger" /> |
+        <a asp-action="Index">Back to List</a>
+    </form>
+}
+else
+{
+    <p id="cannot-delete">Ce genre contient des films : il ne peut pas être supprimé.</p>
+    <a asp-action="Index">Back to List</a>
+}

@@ -6,7 +6,9 @@ using TP_Refait.Services;
 namespace TP_Refait.Controllers;
 
 // TP3-2 : clients.
+// TP4-II.4 : données personnelles des clients -> rôle Admin (non listé dans le tableau II.4, voir docs/TP4.md).
 // TP4-I.1 : plus de RentalDbContext ici ; les requêtes sont dans ICustomerService.
+[Microsoft.AspNetCore.Authorization.Authorize(Roles = TP_Refait.Data.IdentitySeeder.AdminRole)]
 public class CustomerController : Controller
 {
     private readonly ICustomerService _customers;

@@ -1,0 +1,14 @@
+@* TP4-Q11 : détails d'une location (uniquement si elle appartient à l'utilisateur courant) *@
+@model TP_Refait.ViewModels.RentalHistoryItemVm
+@{
+    ViewData["Title"] = "Location";
+}
+
+<h2>Location n°@Model.RentalId</h2>
+<dl class="row" id="rental">
+    <dt class="col-sm-2">Film</dt>
+    <dd class="col-sm-10">@Model.MovieName</dd>
+    <dt class="col-sm-2">Date</dt>
+    <dd class="col-sm-10">@Model.RentedAt.ToLocalTime().ToString("dd/MM/yyyy HH:mm")</dd>
+</dl>
+<a asp-action="MesLocations">Mes locations</a>
